@@ -24,8 +24,12 @@ class TrainState:
 
 def make_default_loss_fn(forward_fn: Callable):
     def loss_fn(model_weights, batch):
-        x, y = batch
-        logits = forward_fn(x, model_weights)
+        if len(batch) == 3:
+            x, y, mask = batch
+        else:
+            x, y = batch
+            mask = None
+        logits = forward_fn(x, model_weights, mask=mask)
         losses = optax.softmax_cross_entropy_with_integer_labels(logits, y)
         losses = reshard(losses, l2p(("batch", "seq")))
         return jnp.mean(losses)
@@ -39,13 +43,14 @@ def resolve_loss_fn(spec, forward_fn, cfg):
     return spec.make_loss_fn(forward_fn, cfg)
 
 
-def make_train_step(optimizer, model_weights, opt_state, loss_fn):
+def make_train_step(optimizer, model_weights, opt_state, loss_fn, pack_documents: bool = False):
     model_weights_sharding = jax.tree.map(lambda x: x.sharding, model_weights)
     opt_state_sharding = jax.tree.map(lambda x: x.sharding, opt_state)
     input_sharding = l2p(("batch", "seq"))
+    batch_sharding = (input_sharding, input_sharding, input_sharding) if pack_documents else (input_sharding, input_sharding)
 
     @jax.jit(
-        in_shardings=(model_weights_sharding, opt_state_sharding, (input_sharding, input_sharding)),
+        in_shardings=(model_weights_sharding, opt_state_sharding, batch_sharding),
         out_shardings=(model_weights_sharding, opt_state_sharding, None, None),
     )
     def train_step(model_weights, opt_state, batch):
@@ -56,11 +61,12 @@ def make_train_step(optimizer, model_weights, opt_state, loss_fn):
     return train_step, input_sharding
 
 
-def make_val_step(model_weights, loss_fn):
+def make_val_step(model_weights, loss_fn, pack_documents: bool = False):
     model_weights_sharding = jax.tree.map(lambda x: x.sharding, model_weights)
     input_sharding = l2p(("batch", "seq"))
+    batch_sharding = (input_sharding, input_sharding, input_sharding) if pack_documents else (input_sharding, input_sharding)
 
-    @jax.jit(in_shardings=(model_weights_sharding, (input_sharding, input_sharding)), out_shardings=None)
+    @jax.jit(in_shardings=(model_weights_sharding, batch_sharding), out_shardings=None)
     def val_step(model_weights, batch):
         return loss_fn(model_weights, batch)
 

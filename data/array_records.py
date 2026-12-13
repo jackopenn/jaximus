@@ -3,7 +3,7 @@ import os
 import grain
 import jax
 
-from data.grain_transforms import ParseArrayRecord, Shift, Tokenize
+from data.grain_transforms import ParseArrayRecord, pack_and_batch
 
 
 def get_array_record_dataset(
@@ -11,29 +11,21 @@ def get_array_record_dataset(
     sequence_length,
     batch_size,
     tokenizer=None,
+    pretokenized: bool = False,
+    pack_documents: bool = False,
 ):
-    """array records should be in the format of {"tokens": np.array([int])} or {"text": str}"""
-
-    array_files = os.listdir(path)
-    array_files = [f"{path}/{f}" for f in array_files if f.endswith(".array_record")]
+    """Load sorted .array_record shards of {'tokens': ...} or {'text': str}."""
+    array_files = sorted(f"{path}/{f}" for f in os.listdir(path) if f.endswith(".array_record"))
+    if not array_files:
+        raise FileNotFoundError(f"No .array_record files found in {path}")
 
     ds = grain.MapDataset.source(grain.sources.ArrayRecordDataSource(array_files)).map(ParseArrayRecord())
-
-    # if no tokenizer, assume already tokenized
-    if tokenizer:
-        ds = ds.map(Tokenize(tokenizer, prepend_bos=True))
-
-    # shard the dataset
     ds = ds[jax.process_index() :: jax.process_count()]
 
-    ds = grain.experimental.ConcatThenSplitIterDataset(
-        parent=ds,
-        length_struct={"tokens": sequence_length + 1},
+    return pack_and_batch(
+        ds,
+        sequence_length=sequence_length,
+        batch_size=batch_size,
+        tokenizer=None if pretokenized else tokenizer,
+        pack_documents=pack_documents,
     )
-
-    assert batch_size % jax.process_count() == 0, "batch_size must be divisible by process_count"
-
-    local_batch_size = batch_size // jax.process_count()
-    ds = ds.map(Shift()).batch(local_batch_size, drop_remainder=True)
-
-    return ds

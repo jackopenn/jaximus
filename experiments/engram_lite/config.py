@@ -30,6 +30,7 @@ def get_config():
     cfg.data.hf_name = ["karpathy/fineweb-edu-100b-shuffle", "default"]
     cfg.data.tokenizer_name = "gpt2"
     cfg.data.max_length = lambda: cfg.model.max_seq_len
+    cfg.data.pack_documents = False
 
     tokens_per_batch = 96 * 8192
     cfg.data.batch_size = 64
