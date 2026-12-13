@@ -18,7 +18,7 @@ from sws import run
 
 from data.builders import build_dataset, build_tokenizer, has_validation_data
 from eval import evaluate_model
-from experiment import load_experiment, make_train_config, validate_optimizer_result
+from experiment import cfg_get, load_experiment, make_train_config, validate_optimizer_result
 from generate import generate
 from parallel import set_sharding_strategy
 from runner import (
@@ -129,9 +129,10 @@ def train(cfg):
         wandb_run = DummyWandb()
 
     profiler = Profiler(train_cfg.profiler, main_process, wandb_run)
-    train_step, input_sharding = make_train_step(tx, model_weights, opt_state, loss_fn)
+    pack_documents = cfg_get(cfg.data, "pack_documents", False)
+    train_step, input_sharding = make_train_step(tx, model_weights, opt_state, loss_fn, pack_documents=pack_documents)
     if do_val:
-        val_step, val_input_sharding = make_val_step(model_weights, loss_fn)
+        val_step, val_input_sharding = make_val_step(model_weights, loss_fn, pack_documents=pack_documents)
 
     train_iter = iter(dataset)
     micro_step = (step - 1) * accum_steps

@@ -31,6 +31,7 @@ def get_config():
     cfg.data.hf_name = ["HuggingFaceFW/fineweb-edu", "sample-100BT"]
     cfg.data.tokenizer_name = "gpt2"
     cfg.data.max_length = lambda: cfg.model.max_seq_len
+    cfg.data.pack_documents = False
     cfg.data.batch_size = 32
 
     cfg.optimizer.accum_steps = 8

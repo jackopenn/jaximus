@@ -26,7 +26,10 @@ class AttentionWeights:
 
 
 def make_attention_mask(mask):
-    return (mask[:, None, None, :] & mask[:, None, :, None]).astype(jnp.bool_)
+    """Build 4D attention mask from a (B, S) bool padding mask or int document segment_ids."""
+    if mask.dtype == jnp.bool_:
+        return mask[:, None, None, :] & mask[:, None, :, None]
+    return (mask[:, None, :, None] == mask[:, None, None, :]) & (mask[:, None, :, None] > 0)
 
 
 def attention(

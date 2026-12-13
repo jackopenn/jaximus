@@ -6,7 +6,7 @@ import jax
 from jax import numpy as jnp
 
 from modelling.init import corrected_truncated_normal, init_param
-from modelling.layers.attention import AttentionWeights
+from modelling.layers.attention import AttentionWeights, make_attention_mask
 from modelling.layers.mlp import MLPWeights, mlp
 from modelling.layers.norm import rms_norm
 from modelling.layers.position import apply_rope, precompute_rope_embeddings
@@ -52,7 +52,7 @@ def attention(x, weights, rope_cos, rope_sin, eps, num_heads, num_kv_heads, ve, 
     q, k = rms_norm(q, None, eps).astype(dtype), rms_norm(k, None, eps).astype(dtype)
 
     if mask is not None:
-        mask = (mask[:, None, None, :] & mask[:, None, :, None]).astype(jnp.bool_)
+        mask = make_attention_mask(mask)
 
     att = jax.nn.dot_product_attention(
         query=q,

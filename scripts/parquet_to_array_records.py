@@ -3,6 +3,7 @@ import multiprocessing as mp
 import os
 import pickle
 
+import numpy as np
 import pyarrow.parquet as pq
 from array_record.python.array_record_module import ArrayRecordWriter
 from tqdm import tqdm
@@ -32,11 +33,12 @@ def process_file(pool_args):
             # batch is a pyarrow.RecordBatch
             column = batch.column(0)
             texts = column.to_pylist()
+            bos = tokenizer.bos_token_id if tokenizer.bos_token_id is not None else tokenizer.eos_token_id
             for text in texts:
                 if text is None:
                     continue
-                tokens = tokenizer.encode(text)
-                record = {"tokens": tokens}
+                tokens = tokenizer.encode(text, add_special_tokens=False)
+                record = {"tokens": np.asarray([bos] + tokens, dtype=np.int32)}
                 writer.write(pickle.dumps(record))
     finally:
         writer.close()

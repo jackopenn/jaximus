@@ -3,6 +3,7 @@ import multiprocessing as mp
 import os
 import pickle
 
+import numpy as np
 from array_record.python.array_record_module import ArrayRecordWriter
 from datasets import load_dataset
 from tqdm import tqdm
@@ -14,9 +15,10 @@ def process_shard(pool_args):
     shard_path = f"{output_path}/shard_{shard_id}.array_record"
     os.makedirs(os.path.dirname(shard_path), exist_ok=True)
     writer = ArrayRecordWriter(shard_path, "group_size:1")
+    bos = tokenizer.bos_token_id if tokenizer.bos_token_id is not None else tokenizer.eos_token_id
     for i, example in tqdm(enumerate(shard_dataset)):
-        tokens = tokenizer.encode(example["text"])
-        record = {"tokens": tokens}
+        tokens = tokenizer.encode(example["text"], add_special_tokens=False)
+        record = {"tokens": np.asarray([bos] + tokens, dtype=np.int32)}
         writer.write(pickle.dumps(record))
     writer.close()
     return shard_id
