@@ -5,7 +5,9 @@ https://arxiv.org/abs/2406.11794
 
 import csv
 import json
+import os
 import random
+import shutil
 import time
 import urllib.request
 import zipfile
@@ -25,22 +27,24 @@ EVAL_BUNDLE_URL = "https://karpathy-public.s3.us-west-2.amazonaws.com/eval_bundl
 
 
 def download_eval_bundle(eval_data_path):
-    """Download and extract eval bundle if not already cached."""
+    """Download and extract eval bundle on every host that lacks it, then sync all processes."""
     cache_dir = Path(eval_data_path)
     bundle_path = cache_dir / "eval_bundle"
 
-    if jax.process_index() == 0 and not bundle_path.exists():
-        cache_dir.mkdir(parents=True, exist_ok=True)
-        zip_path = cache_dir / "eval_bundle.zip"
-
+    if not bundle_path.exists():
+        tmp_dir = cache_dir / f"eval_bundle_tmp_{jax.process_index()}_{os.getpid()}"
+        tmp_dir.mkdir(parents=True, exist_ok=True)
         print(f"Downloading eval bundle from {EVAL_BUNDLE_URL}...")
-        urllib.request.urlretrieve(EVAL_BUNDLE_URL, zip_path)
-
-        print("Extracting eval bundle...")
-        with zipfile.ZipFile(zip_path, "r") as zf:
-            zf.extractall(cache_dir)
-
-        zip_path.unlink()
+        urllib.request.urlretrieve(EVAL_BUNDLE_URL, tmp_dir / "eval_bundle.zip")
+        with zipfile.ZipFile(tmp_dir / "eval_bundle.zip", "r") as zf:
+            zf.extractall(tmp_dir)
+        # atomic rename so concurrent processes sharing a disk never see a partial bundle
+        try:
+            (tmp_dir / "eval_bundle").rename(bundle_path)
+        except OSError:
+            if not bundle_path.exists():
+                raise
+        shutil.rmtree(tmp_dir)
 
     if jax.process_count() > 1:
         jax.experimental.multihost_utils.sync_global_devices("eval_bundle_download")
@@ -420,9 +424,6 @@ def evaluate_model(weights, config, forward_fn, tokenizer, eval_data_path, max_p
     bundle_path = download_eval_bundle(eval_data_path)
     main_process = jax.process_index() == 0
     max_seq_len = getattr(config, "max_seq_len", 2048)
-
-    if tokenizer.pad_token is None:
-        tokenizer.pad_token = tokenizer.eos_token
 
     # Create JIT-compiled eval step
     eval_step_fn = make_eval_step(forward_fn, weights)

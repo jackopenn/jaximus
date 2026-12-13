@@ -66,8 +66,6 @@ def generate(
     n_devices = jax.device_count()
     main_process = jax.process_index() == 0
 
-    if tokenizer.pad_token is None:
-        tokenizer.pad_token = tokenizer.bos_token
     prompt_token_lists = [[tokenizer.bos_token_id] + tokenizer.encode(p, add_special_tokens=False) for p in prompts]
     max_prompt_len = max(len(p) for p in prompt_token_lists)
     gen_len = max_length - max_prompt_len
@@ -83,9 +81,9 @@ def generate(
     all_tokens = []
     for prompt_ids in prompt_token_lists:
         padded = (
-            [tokenizer.pad_token_id] * (max_prompt_len - len(prompt_ids))
+            [tokenizer.bos_token_id] * (max_prompt_len - len(prompt_ids))
             + prompt_ids
-            + [tokenizer.pad_token_id] * gen_len
+            + [tokenizer.bos_token_id] * gen_len
         )
         all_tokens.extend([padded] * n_samples)
     all_tokens.extend([all_tokens[-1]] * pad_samples)
@@ -99,8 +97,7 @@ def generate(
     indices = jax.make_array_from_process_local_data(l2p(("batch",)), local_indices)
 
     sample_fn = _make_sample_batch(forward_fn)
-    key = jax.random.fold_in(jax.random.PRNGKey(seed), jax.process_index())
-    generated = sample_fn(weights, tokens, max_prompt_len, gen_len, top_k, temperature, key)
+    generated = sample_fn(weights, tokens, max_prompt_len, gen_len, top_k, temperature, jax.random.PRNGKey(seed))
 
     all_generated = jax.experimental.multihost_utils.process_allgather(generated, tiled=True)
     all_indices = jax.experimental.multihost_utils.process_allgather(indices, tiled=True)
