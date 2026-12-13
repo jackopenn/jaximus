@@ -24,8 +24,10 @@ def make_optimizer(cfg):
             names = [getattr(k, "name", getattr(k, "key", None)) for k in path]
             if "embed" in names or "pos_embed" in names:
                 return "embed"
-            if "unembed" in names or "canon" in names:
+            if "unembed" in names:
                 return "unembed"
+            if "canon" in names:
+                return "scalar"
             return "other"
 
         return jax.tree.map_with_path(route_path, state)
@@ -39,6 +41,9 @@ def make_optimizer(cfg):
                 ),
                 "unembed": optax.adamw(
                     learning_rate=make_schedule(opt.unembed.peak_lr), weight_decay=0.0, eps=1e-10, b1=0.8, b2=0.95
+                ),
+                "scalar": optax.adamw(
+                    learning_rate=make_schedule(opt.scalar.peak_lr), weight_decay=0.0, eps=1e-10, b1=0.8, b2=0.95
                 ),
                 "other": optax.inject_hyperparams(muon)(
                     learning_rate=make_schedule(opt.other.peak_lr),
@@ -59,6 +64,7 @@ def make_optimizer(cfg):
     schedule_fns = {
         "lr_embed": make_lr_schedule_py(opt.embed.peak_lr),
         "lr_unembed": make_lr_schedule_py(opt.unembed.peak_lr),
+        "lr_scalar": make_lr_schedule_py(opt.scalar.peak_lr),
         "lr_other": make_lr_schedule_py(opt.other.peak_lr),
         "momentum_other": muon_momentum_schedule_py(opt.momentum_start, opt.momentum_end, opt.momentum_warmup_steps),
     }

@@ -42,6 +42,7 @@ def get_config():
     cfg.optimizer.embed.peak_lr = lambda: 0.3 * ((cfg.model.hidden_dim / 768) ** -0.5)
     cfg.optimizer.unembed.peak_lr = lambda: 0.004 * ((cfg.model.hidden_dim / 768) ** -0.5)
     cfg.optimizer.other.peak_lr = 0.02
+    cfg.optimizer.scalar.peak_lr = 0.2
 
     cfg.max_steps = int(8.1e9 // 524288)
     cfg.generate_every = 500

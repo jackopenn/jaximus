@@ -11,6 +11,8 @@ from scheduler import (
 def _get_optimizer_group(path):
     """Classify weight path into optimizer group: embed (adam) or other (muon)."""
     names = [getattr(p, "name", None) for p in path]
+    if "lambdas" in names:
+        return "scalar"
     if names[0] in ("embed", "unembed", "engram"):
         return "embed"
     return "other"
@@ -29,6 +31,15 @@ def make_optimizer(cfg):
                         opt.peak_lr, opt.warmup_steps, opt.decay_steps, cfg.max_steps
                     ),
                     weight_decay=opt.weight_decay,
+                    eps=1e-8,
+                    b1=0.9,
+                    b2=0.95,
+                ),
+                "scalar": optax.adamw(
+                    learning_rate=warmup_stable_decay_schedule(
+                        opt.peak_lr, opt.warmup_steps, opt.decay_steps, cfg.max_steps
+                    ),
+                    weight_decay=0.0,
                     eps=1e-8,
                     b1=0.9,
                     b2=0.95,
