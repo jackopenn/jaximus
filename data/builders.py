@@ -18,7 +18,7 @@ def build_tokenizer(data_cfg: Any):
 def build_dataset(cfg: Any, split: str = "train", tokenizer=None):
     data_cfg = cfg.data
     source = cfg_get(data_cfg, "source", "hf")
-    sequence_length = cfg_get(data_cfg, "max_length", cfg_get(data_cfg, "sequence_length", 2048))
+    sequence_length = cfg_get(data_cfg, "max_length", 2048)
     batch_size = cfg_get(data_cfg, "batch_size", 1)
 
     if source == "dummy":
@@ -54,7 +54,7 @@ def build_dataset(cfg: Any, split: str = "train", tokenizer=None):
             hf_name=hf_name,
             sequence_length=sequence_length,
             batch_size=batch_size,
-            tokenizer_name=cfg_get(data_cfg, "tokenizer_name", None),
+            tokenizer=tokenizer,
             streaming=cfg_get(data_cfg, "streaming", True),
             num_proc=cfg_get(data_cfg, "num_proc", None),
             split=hf_split,
