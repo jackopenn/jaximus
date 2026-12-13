@@ -49,8 +49,11 @@ def make_train_step(optimizer, model_weights, opt_state, loss_fn):
     )
     def train_step(model_weights, opt_state, batch):
         loss, grads = jax.value_and_grad(loss_fn)(model_weights, batch)
+        acc_grads = grads
+        if isinstance(opt_state, optax.MultiStepsState):  # running mean MultiSteps applies on the last micro-step
+            acc_grads = jax.tree.map(lambda a, g: a + (g - a) / (opt_state.mini_step + 1), opt_state.acc_grads, grads)
         updates, opt_state = optimizer.update(grads, opt_state, model_weights)
-        return optax.apply_updates(model_weights, updates), opt_state, loss, optax.global_norm(grads)
+        return optax.apply_updates(model_weights, updates), opt_state, loss, optax.global_norm(acc_grads)
 
     return train_step, input_sharding
 

@@ -42,8 +42,10 @@ def _estimate_flops_per_token(model_config, model_weights):
     heads = model_config.num_attention_heads
     head_dim = model_config.head_dim
     seq_len = model_config.max_seq_len
-    window = getattr(model_config, "sliding_window", None) or seq_len
-    flops = 6 * (num_params - num_embed_params) + layers * 12 * heads * head_dim * min(window, seq_len)
+    window = min(getattr(model_config, "sliding_window", None) or seq_len, seq_len)
+    pattern = getattr(model_config, "window_pattern", "L").upper()
+    windows = [window // 2 if pattern[i % len(pattern)] == "S" else window for i in range(layers - 1)] + [window]
+    flops = 6 * (num_params - num_embed_params) + 12 * heads * head_dim * sum(windows)
     return num_params, flops
 
 
@@ -141,6 +143,7 @@ def train(cfg):
             print(f"skipping {micro_step} batches to resume data stream at step {step}")
         for _ in range(micro_step):
             next(train_iter)
+    loss_sum = 0.0
     t0 = time.time()
     while step <= train_cfg.max_steps:
         batch = jax.tree.map(lambda x: jax.make_array_from_process_local_data(input_sharding, x), next(train_iter))
@@ -149,21 +152,22 @@ def train(cfg):
         with jax.profiler.StepTraceAnnotation("train", step_num=step):
             model_weights, opt_state, loss, grad_norm = train_step(model_weights, opt_state, batch)
         profiler.maybe_stop(micro_step)
+        loss_sum += loss
 
         micro_step += 1
         if micro_step % accum_steps != 0:
             continue
 
-        step_time, t0 = time.time() - t0, time.time()
+        step_time = time.time() - t0
 
         if main_process:
             train_logger.log(
                 {
-                    "loss": loss,
+                    "loss": loss_sum / accum_steps,
                     "grad_norm": grad_norm,
                     "step_time": step_time,
                     "step": step,
-                    **{name: fn(step) for name, fn in schedule_fns.items()},
+                    **{name: fn(step - 1) for name, fn in schedule_fns.items()},
                 }
             )
 
@@ -206,6 +210,8 @@ def train(cfg):
                 print(f"val_loss: {val_loss:.4f}")
                 wandb_run.log({"val/loss": val_loss}, step=step)
 
+        loss_sum = 0.0
+        t0 = time.time()
         step += 1
 
     profiler.close()
