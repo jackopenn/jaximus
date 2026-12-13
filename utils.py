@@ -7,7 +7,6 @@ import jax
 def get_xpu_peak_flops(xpu_name):
     if xpu_name == "H100":
         return 1979e12 / 2  # SXM
-        # return 1513e12/2 # PCIe
     elif xpu_name == "A100":
         return 624e12 / 2
     elif xpu_name == "5090":
@@ -65,14 +64,6 @@ class DummyWandb:
         pass
 
     def finish(self):
-        pass
-
-
-class DummyLogger:
-    def log(self, *args, **kwargs):
-        pass
-
-    def flush(self):
         pass
 
 

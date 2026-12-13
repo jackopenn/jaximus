@@ -1,5 +1,4 @@
 import importlib
-import inspect
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -60,9 +59,6 @@ class TrainConfig:
 @dataclass(frozen=True)
 class ExperimentSpec:
     name: str
-    config: Any
-    model_module: Any
-    optimizer_module: Any
     init_model_weights: Callable
     make_model_forward: Callable
     make_optimizer: Callable
@@ -117,21 +113,6 @@ def _require_callable(module: Any, name: str, experiment_name: str) -> Callable:
     return value
 
 
-def _validate_forward_factory(factory: Callable, experiment_name: str) -> None:
-    signature = inspect.signature(factory)
-    params = list(signature.parameters.values())
-    if not params:
-        raise TypeError(f"{experiment_name}.model.make_model_forward must accept config as its first argument")
-    if len(params) < 2:
-        raise TypeError(
-            f"{experiment_name}.model.make_model_forward must accept (config, tokenizer=None); "
-            "update the experiment instead of relying on trainer compatibility shims"
-        )
-    tokenizer_param = params[1]
-    if tokenizer_param.default is inspect.Parameter.empty:
-        raise TypeError(f"{experiment_name}.model.make_model_forward second argument must default to None")
-
-
 def load_experiment(cfg: Any) -> ExperimentSpec:
     model_module = importlib.import_module(f"{cfg.experiment}.model")
     optimizer_module = importlib.import_module(f"{cfg.experiment}.optimizer")
@@ -139,7 +120,6 @@ def load_experiment(cfg: Any) -> ExperimentSpec:
     init_model_weights = _require_callable(model_module, "init_model_weights", cfg.experiment)
     make_model_forward = _require_callable(model_module, "make_model_forward", cfg.experiment)
     make_optimizer = _require_callable(optimizer_module, "make_optimizer", cfg.experiment)
-    _validate_forward_factory(make_model_forward, cfg.experiment)
 
     make_loss_fn = getattr(model_module, "make_loss_fn", None)
     if make_loss_fn is not None and not callable(make_loss_fn):
@@ -147,9 +127,6 @@ def load_experiment(cfg: Any) -> ExperimentSpec:
 
     return ExperimentSpec(
         name=cfg.experiment,
-        config=cfg,
-        model_module=model_module,
-        optimizer_module=optimizer_module,
         init_model_weights=init_model_weights,
         make_model_forward=make_model_forward,
         make_optimizer=make_optimizer,

@@ -21,14 +21,14 @@ def get_config():
     cfg.model.norm_epsilon = 1e-6
 
     cfg.model.engram.enabled = True
-    cfg.model.engram.vocab_size = 251520    # total vocab across all heads
-    cfg.model.engram.embed_dim = 768           # total embedding dim (d_me
-    cfg.model.engram.n_heads = 8                 # heads per n-gram type
-    cfg.model.engram.ngrams = [2, 3]             # which n-grams to use
-    cfg.model.engram.layer_ids = [1, 5]         # layers to apply engram (0-index)
+    cfg.model.engram.vocab_size = 251520  # total vocab across all heads
+    cfg.model.engram.embed_dim = 768  # total embedding dim (d_mem)
+    cfg.model.engram.n_heads = 8  # heads per n-gram type
+    cfg.model.engram.ngrams = [2, 3]  # which n-grams to use
+    cfg.model.engram.layer_ids = [1, 5]  # layers to apply engram (0-index)
     cfg.model.engram.kernel_size = 4
-    cfg.model.engram.lr_multiplier = 5.0         # 5x learning rate for engram
-    cfg.model.engram.weight_decay = 0.0          # no weight decay for engram
+    cfg.model.engram.lr_multiplier = 5.0  # 5x learning rate for engram
+    cfg.model.engram.weight_decay = 0.0  # no weight decay for engram
 
     cfg.data.source = "hf"
     cfg.data.hf_name = ["karpathy/fineweb-edu-100b-shuffle", "default"]

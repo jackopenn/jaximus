@@ -11,7 +11,7 @@ from scheduler import (
 
 
 def make_optimizer(cfg):
-    """Create partitioned optimizer. Returns (optimizer, config_for_logging, schedule_fns_for_logging)."""
+    """Create partitioned optimizer. Returns (optimizer, schedule_fns_for_logging)."""
     opt = cfg.optimizer
 
     def make_schedule(peak_lr):
