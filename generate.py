@@ -8,14 +8,14 @@ from jax import numpy as jnp
 from parallel import l2p
 
 
-@partial(jax.jit, static_argnums=(0, 3, 4, 5, 6))
-def _sample_batch(forward_fn, weights, tokens, prompt_len, gen_len, top_k, temperature, key):
+@partial(jax.jit, static_argnums=(0, 4, 5, 6))
+def _sample_batch(forward_fn, weights, tokens, prompt_lens, gen_len, top_k, temperature, key):
     def body_fn(i, carry):
         tokens, pos, key = carry
         key, subkey = jax.random.split(key)
 
         logits = forward_fn(tokens, weights)
-        logits = logits[:, pos, :].astype(jnp.float32) / temperature
+        logits = jnp.take_along_axis(logits, pos[:, None, None], axis=1)[:, 0].astype(jnp.float32) / temperature
 
         # Top-k filtering
         top_values, _ = jax.lax.top_k(logits, k=top_k)
@@ -27,12 +27,11 @@ def _sample_batch(forward_fn, weights, tokens, prompt_len, gen_len, top_k, tempe
 
         # Update
         pos = pos + 1
-        tokens = tokens.at[:, pos].set(next_token)
+        tokens = jnp.where(jnp.arange(tokens.shape[1]) == pos[:, None], next_token[:, None], tokens)
 
         return tokens, pos, key
 
-    pos = prompt_len - 1
-    tokens, _, _ = jax.lax.fori_loop(0, gen_len, body_fn, (tokens, pos, key))
+    tokens, _, _ = jax.lax.fori_loop(0, gen_len, body_fn, (tokens, prompt_lens - 1, key))
     return tokens
 
 
@@ -74,27 +73,22 @@ def generate(
     global_batch_size = real_batch_size + pad_samples
     local_batch_size = global_batch_size // jax.process_count()
 
-    # left-pad prompts to max_prompt_len, add generation space, repeat n_samples times
-    all_tokens = []
-    for prompt_ids in prompt_token_lists:
-        padded = (
-            [tokenizer.bos_token_id] * (max_prompt_len - len(prompt_ids))
-            + prompt_ids
-            + [tokenizer.bos_token_id] * gen_len
-        )
-        all_tokens.extend([padded] * n_samples)
-    all_tokens.extend([all_tokens[-1]] * pad_samples)
-    all_tokens = np.array(all_tokens, dtype=np.int32)
+    # right-pad prompts so every row starts at position 0, repeat n_samples times
+    prompt_token_lists = [p for p in prompt_token_lists for _ in range(n_samples)]
+    prompt_token_lists.extend([prompt_token_lists[-1]] * pad_samples)
+    all_tokens = np.array([p + [tokenizer.bos_token_id] * (max_length - len(p)) for p in prompt_token_lists], np.int32)
+    all_lens = np.array([len(p) for p in prompt_token_lists], dtype=np.int32)
 
     start_idx = jax.process_index() * local_batch_size
-    local_tokens = all_tokens[start_idx : start_idx + local_batch_size]
+    local_slice = slice(start_idx, start_idx + local_batch_size)
     local_indices = np.arange(start_idx, start_idx + local_batch_size, dtype=np.int32)
 
-    tokens = jax.make_array_from_process_local_data(l2p(("batch", "seq")), local_tokens)
+    tokens = jax.make_array_from_process_local_data(l2p(("batch", "seq")), all_tokens[local_slice])
+    prompt_lens = jax.make_array_from_process_local_data(l2p(("batch",)), all_lens[local_slice])
     indices = jax.make_array_from_process_local_data(l2p(("batch",)), local_indices)
 
     generated = _sample_batch(
-        forward_fn, weights, tokens, max_prompt_len, gen_len, top_k, temperature, jax.random.PRNGKey(seed)
+        forward_fn, weights, tokens, prompt_lens, gen_len, top_k, temperature, jax.random.PRNGKey(seed)
     )
 
     all_generated = jax.experimental.multihost_utils.process_allgather(generated, tiled=True)
@@ -103,7 +97,7 @@ def generate(
         return None
 
     all_generated = all_generated[np.argsort(all_indices)][:real_batch_size]
-    decoded = tokenizer.batch_decode(all_generated, skip_special_tokens=False)
+    decoded = [tokenizer.decode(t[: n + gen_len], skip_special_tokens=False) for t, n in zip(all_generated, all_lens)]
     return {prompt: decoded[i * n_samples : (i + 1) * n_samples] for i, prompt in enumerate(prompts)}
 
 
