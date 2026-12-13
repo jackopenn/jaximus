@@ -73,14 +73,6 @@ class DummyWandb:
         pass
 
 
-class DummyLogger:
-    def log(self, *args, **kwargs):
-        pass
-
-    def flush(self):
-        pass
-
-
 class MetricLogger:
     def __init__(
         self,

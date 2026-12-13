@@ -4,16 +4,17 @@
 ## Jack Suggestions
 
 ### Overview
-- Jaximus is a jax codebase for experimenting with different LLM architectures and training methods
-- The main approach is to create an experiment in `experiments/`. Which contains at minimum 3 files:
-    - `config.py`: contains the config of the exp.
-    - `model.py`: contains the model definition and forward pass. Implements `init_model_weights()` and `make_model_forward()`.
-    - `optimizer.py`: contains `make_optimizer()` function that returns an optax optimizer.
+- Jaximus is a JAX codebase for experimenting with different LLM architectures and training methods.
+- Each experiment lives in `experiments/<name>/` and contains at minimum:
+    - `__init__.py`
+    - `config.py` / `config_debug.py`: returns an `sws.Config`.
+    - `model.py`: defines weight dataclasses, `init_model_weights(config, key)`, and `make_model_forward(config, tokenizer=None)`. Optional: `make_loss_fn(forward_fn, cfg)` and `estimate_flops_per_token(model_config, model_weights)`.
+    - `optimizer.py`: defines `make_optimizer(cfg) -> (optax_tx, schedule_fns)`. Gradient accumulation is handled by `runner.make_train_step` (do not wrap in `optax.MultiSteps`).
 
 ### Model Forward Pattern
-- `make_model_forward(config)` - factory that returns a partial function `forward(x, weights, mask=None) -> logits`
-- The factory precomputes rope embeddings and other config-derived values, binding them via `functools.partial`
-- The rest of the code not in `experiments/` contains general training logic that should work with any implementation of the functions above (checkpointing, logging, sampling etc.)
+- `make_model_forward(config, tokenizer=None)` - factory returning `forward(x, weights, mask=None) -> logits`.
+- Precomputes RoPE embeddings and config-derived values once after `jax.set_mesh`, binding them via `functools.partial`.
+- Shared training mechanics live outside `experiments/` and work with any experiment implementing the contract.
 
 ### Style
 - Don't use large comments. Max 1 line per function definition.
@@ -21,38 +22,32 @@
 - Do not create variables if only used once, prefer inlining.
 - Do not create helper functions if code is only used once, prefer inlining.
 - Keep style consistent with the file.
-- 120 character line limit
-- Readability over speed
-- Single-letter vars for dimensions: `D` (hidden), `N` (heads), `K` (kv_heads), `H` (head_dim), `L` (layers), `S` (seq_len), `V` (vocab), `I` (intermediate)
-- Type annotations: moderate use, required for dataclass fields
-- Import order: stdlib, third-party, local (enforced by ruff)
-- JAX patterns: `@jax.tree_util.register_dataclass`, `l2p()`, `jax.named_scope`
+- 120 character line limit.
+- Readability over speed.
+- Single-letter vars for dimensions: `D` (hidden), `N` (heads), `K` (kv_heads), `H` (head_dim), `L` (layers), `S` (seq_len), `V` (vocab), `I` (intermediate).
+- Type annotations: moderate use, required for dataclass fields.
+- Import order: stdlib, third-party, local (enforced by ruff).
+- JAX patterns: `@jax.tree_util.register_dataclass`, `l2p()`, `jax.named_scope`.
 
-### Linting
+### Linting & Testing
 - `uv run ruff check .` - lint
 - `uv run ruff format .` - format
+- `uv run pytest` - test suite
 - Config in `pyproject.toml`
 
 ### Git
-- Never commit or push without explicit permission
+- Never commit or push without explicit permission.
 
 ---
-## Claude Suggestions
-*Claude can update this section whenever useful*
-
-### Commands
-- `source .venv/bin/activate` before running
-- `python train.py --config experiments/nanochat/config_debug.py` - quick validation
-- `python train.py --config experiments/nanochat/config.py` - full training
-
-### Key Modules
-- `modelling/layers/` - Reusable building blocks (norm, attention, mlp, position)
-- `parallel.py` - Sharding rules and `l2p()`
-- `scheduler.py` - LR schedule utilities (`make_lr_schedule_fns`)
-- `generate.py` - Text generation/sampling
-
-### Patterns
-- All weight dataclasses use `@jax.tree_util.register_dataclass`
-- Sharding via `out_sharding=l2p(...)` on ops
-- Forward passes are pure functional (no state mutation)
-- Config values can be lambdas for derived values: `cfg.model.hidden_dim = lambda: cfg.model.num_layers * 64`
+## Key Modules
+- `train.py` - main training loop (logging, resume, val, CORE eval, generation, checkpointing)
+- `runner.py` - `TrainState`, scan-based `make_train_step`, `make_val_step`, Orbax checkpoint helpers, `Profiler`
+- `experiment.py` - `load_experiment`, `TrainConfig`, contract validation
+- `data/builders.py` - tokenizer/dataset dispatch (`hf`, `array_records`, `dummy`) and document packing (`data.pack_documents`)
+- `modelling/init.py` - `symmetric_uniform`, `corrected_truncated_normal`, `init_param`
+- `modelling/layers/` - reusable building blocks (`norm`, `attention`, `mlp`, `position`)
+- `parallel.py` - strict sharding rules (`dp`, `fsdp`) and `l2p()` (raises `KeyError` on unknown axis)
+- `muon.py` - layer-sharded BF16 Newton-Schulz Muon optimizer
+- `scheduler.py` - clamped WSD, linear decay, and Muon momentum schedules (work in both JAX and Python)
+- `core_eval.py` - DCLM/nanochat CORE benchmark evaluation
+- `generate.py` - JIT-cached, right-padded text generation/sampling

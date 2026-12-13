@@ -60,7 +60,7 @@ def get_config():
     cfg.profiler.stop_step = 20
     cfg.xpu = "v4"
     cfg.wandb = True
-    cfg.wandb_project = "canon"
+    cfg.wandb_project = "value-embeddings"
 
     cfg.parallel.strategy = "fsdp"
     cfg.parallel.data = 16

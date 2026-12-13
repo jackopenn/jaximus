@@ -63,9 +63,6 @@ class TrainConfig:
 @dataclass(frozen=True)
 class ExperimentSpec:
     name: str
-    config: Any
-    model_module: Any
-    optimizer_module: Any
     init_model_weights: Callable
     make_model_forward: Callable
     make_optimizer: Callable
@@ -75,11 +72,10 @@ class ExperimentSpec:
 
 def make_train_config(cfg: Any) -> TrainConfig:
     data = cfg.data
-    checkpoint = cfg_get(cfg, "checkpoint", None)
     profiler = cfg_get(cfg, "profiler", None)
     eval_every = cfg_get(cfg, "eval_every", -1)
     val_every = cfg_get(cfg, "val_every", -1)
-    checkpoint_every = cfg_get(checkpoint, "every", cfg_get(cfg, "checkpoint_every", -1))
+    checkpoint_every = cfg_get(cfg, "checkpoint_every", -1)
 
     return TrainConfig(
         experiment=cfg.experiment,
@@ -99,10 +95,10 @@ def make_train_config(cfg: Any) -> TrainConfig:
         wandb_project=cfg_get(cfg, "wandb_project", "transformers"),
         xpu=cfg_get(cfg, "xpu", "v4"),
         checkpoint=CheckpointConfig(
-            directory=cfg_get(checkpoint, "dir", cfg_get(cfg, "checkpoint_dir", "checkpoints")),
+            directory=cfg_get(cfg, "checkpoint_dir", "checkpoints"),
             every=checkpoint_every,
-            resume_from=cfg_get(checkpoint, "resume_from", cfg_get(cfg, "resume_from", None)),
-            max_to_keep=cfg_get(checkpoint, "max_to_keep", cfg_get(cfg, "checkpoint_max_to_keep", 1)),
+            resume_from=cfg_get(cfg, "resume_from", None),
+            max_to_keep=cfg_get(cfg, "checkpoint_max_to_keep", 1),
         ),
         checkpoint_at_end=cfg_get(cfg, "checkpoint_at_end", checkpoint_every > 0),
         profiler=ProfilerConfig(
@@ -114,7 +110,7 @@ def make_train_config(cfg: Any) -> TrainConfig:
         data=DataConfig(
             source=cfg_get(data, "source", "hf"),
             tokenizer_name=cfg_get(data, "tokenizer_name", None),
-            sequence_length=cfg_get(data, "max_length", cfg_get(data, "sequence_length", 2048)),
+            sequence_length=cfg_get(data, "max_length", 2048),
             batch_size=cfg_get(data, "batch_size", 1),
         ),
     )
@@ -161,9 +157,6 @@ def load_experiment(cfg: Any) -> ExperimentSpec:
 
     return ExperimentSpec(
         name=cfg.experiment,
-        config=cfg,
-        model_module=model_module,
-        optimizer_module=optimizer_module,
         init_model_weights=init_model_weights,
         make_model_forward=make_model_forward,
         make_optimizer=make_optimizer,
