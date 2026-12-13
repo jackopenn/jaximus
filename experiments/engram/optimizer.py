@@ -62,8 +62,6 @@ def make_optimizer(cfg):
             lambda state: jax.tree.map_with_path(lambda path, _: _get_optimizer_group(path), state),
         ),
     )
-    if opt.accum_steps > 1:
-        tx = optax.MultiSteps(tx, every_k_schedule=opt.accum_steps)
 
     schedule_fns = {
         "lr_embed": base_lr,
