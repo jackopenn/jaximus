@@ -8,35 +8,32 @@ from jax import numpy as jnp
 from parallel import l2p
 
 
-def _make_sample_batch(forward_fn):
-    @partial(jax.jit, static_argnums=(2, 3, 4, 5))
-    def _sample_batch(weights, tokens, prompt_len, gen_len, top_k, temperature, key):
-        def body_fn(i, carry):
-            tokens, pos, key = carry
-            key, subkey = jax.random.split(key)
+@partial(jax.jit, static_argnums=(0, 3, 4, 5, 6))
+def _sample_batch(forward_fn, weights, tokens, prompt_len, gen_len, top_k, temperature, key):
+    def body_fn(i, carry):
+        tokens, pos, key = carry
+        key, subkey = jax.random.split(key)
 
-            logits = forward_fn(tokens, weights)
-            logits = logits[:, pos, :].astype(jnp.float32) / temperature
+        logits = forward_fn(tokens, weights)
+        logits = logits[:, pos, :].astype(jnp.float32) / temperature
 
-            # Top-k filtering
-            top_values, _ = jax.lax.top_k(logits, k=top_k)
-            threshold = top_values[:, -1:]
-            logits = jnp.where(logits < threshold, -jnp.inf, logits)
+        # Top-k filtering
+        top_values, _ = jax.lax.top_k(logits, k=top_k)
+        threshold = top_values[:, -1:]
+        logits = jnp.where(logits < threshold, -jnp.inf, logits)
 
-            # Sample
-            next_token = jax.random.categorical(subkey, logits)
+        # Sample
+        next_token = jax.random.categorical(subkey, logits)
 
-            # Update
-            pos = pos + 1
-            tokens = tokens.at[:, pos].set(next_token)
+        # Update
+        pos = pos + 1
+        tokens = tokens.at[:, pos].set(next_token)
 
-            return tokens, pos, key
+        return tokens, pos, key
 
-        pos = prompt_len - 1
-        tokens, _, _ = jax.lax.fori_loop(0, gen_len, body_fn, (tokens, pos, key))
-        return tokens
-
-    return _sample_batch
+    pos = prompt_len - 1
+    tokens, _, _ = jax.lax.fori_loop(0, gen_len, body_fn, (tokens, pos, key))
+    return tokens
 
 
 def generate(
@@ -96,8 +93,9 @@ def generate(
     tokens = jax.make_array_from_process_local_data(l2p(("batch", "seq")), local_tokens)
     indices = jax.make_array_from_process_local_data(l2p(("batch",)), local_indices)
 
-    sample_fn = _make_sample_batch(forward_fn)
-    generated = sample_fn(weights, tokens, max_prompt_len, gen_len, top_k, temperature, jax.random.PRNGKey(seed))
+    generated = _sample_batch(
+        forward_fn, weights, tokens, max_prompt_len, gen_len, top_k, temperature, jax.random.PRNGKey(seed)
+    )
 
     all_generated = jax.experimental.multihost_utils.process_allgather(generated, tiled=True)
     all_indices = jax.experimental.multihost_utils.process_allgather(indices, tiled=True)

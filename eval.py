@@ -8,7 +8,6 @@ import json
 import os
 import random
 import shutil
-import time
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -254,7 +253,7 @@ def prepare_batch(data, indices, tokenizer, task_meta, bos_token_id, max_seq_len
     }
 
 
-def evaluate_batch(batch, eval_step_fn, pad_token_id, max_seq_len, eval_batch_size, timing=False):
+def evaluate_batch(batch, eval_step_fn, pad_token_id, max_seq_len, eval_batch_size):
     """Evaluate a batch and return list of is_correct per example."""
     tokens = batch["tokens"]
     start_idxs = batch["start_idxs"]
@@ -266,19 +265,15 @@ def evaluate_batch(batch, eval_step_fn, pad_token_id, max_seq_len, eval_batch_si
     if not tokens:
         return []
 
-    t0 = time.perf_counter() if timing else 0
     input_ids = stack_sequences(tokens, pad_token_id)
-    t1 = time.perf_counter() if timing else 0
 
     losses, predictions = forward_model(eval_step_fn, input_ids, max_seq_len, eval_batch_size)
     jax.block_until_ready((losses, predictions))
-    t2 = time.perf_counter() if timing else 0
 
     # Transfer to CPU once, then do all slicing on numpy
     losses_np = np.asarray(losses)
     predictions_np = np.asarray(predictions)
     input_ids_np = np.asarray(input_ids)
-    t3 = time.perf_counter() if timing else 0
 
     results = []
     row_offset = 0
@@ -301,30 +296,25 @@ def evaluate_batch(batch, eval_step_fn, pad_token_id, max_seq_len, eval_batch_si
         results.append(is_correct)
         row_offset += n_choices
 
-    t4 = time.perf_counter() if timing else 0
-
-    if timing:
-        print(f"stack: {t1 - t0:.3f}s, forward: {t2 - t1:.3f}s, transfer: {t3 - t2:.3f}s, extract: {t4 - t3:.3f}s")
-
     return results
 
 
+def _eval_step(forward_fn, input_ids, weights):
+    logits = forward_fn(input_ids, weights)
+    target_ids = jnp.roll(input_ids, -1, axis=-1)
+    losses = optax.softmax_cross_entropy_with_integer_labels(logits, target_ids)
+    predictions = jnp.argmax(logits, axis=-1)
+    # Reshard outputs to replicated for easy slicing
+    return reshard(losses, P(None, None)), reshard(predictions, P(None, None))
+
+
 def make_eval_step(forward_fn, weights):
-    """Create a JIT-compiled eval step function with weights bound."""
+    """JIT eval step with weights bound; module-level _eval_step + static forward_fn lets jax reuse the compile."""
     weights_sharding = jax.tree.map(lambda x: x.sharding, weights)
-
-    def eval_step(input_ids, weights):
-        logits = forward_fn(input_ids, weights)
-        target_ids = jnp.roll(input_ids, -1, axis=-1)
-        losses = optax.softmax_cross_entropy_with_integer_labels(logits, target_ids)
-        predictions = jnp.argmax(logits, axis=-1)
-        # Reshard outputs to replicated for easy slicing
-        losses = reshard(losses, P(None, None))
-        predictions = reshard(predictions, P(None, None))
-        return losses, predictions
-
-    jitted_step = jax.jit(eval_step, in_shardings=(P(None, None), weights_sharding), out_shardings=(P(), P()))
-    return lambda input_ids: jitted_step(input_ids, weights)
+    jitted_step = jax.jit(
+        _eval_step, static_argnums=0, in_shardings=(P(None, None), weights_sharding), out_shardings=(P(), P())
+    )
+    return lambda input_ids: jitted_step(forward_fn, input_ids, weights)
 
 
 def forward_model(eval_step_fn, input_ids, max_seq_len, eval_batch_size):
