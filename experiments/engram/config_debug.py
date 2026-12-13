@@ -30,6 +30,7 @@ def get_config():
     cfg.model.engram.lr_multiplier = 5.0
     cfg.model.engram.weight_decay = 0.0
 
+    cfg.data.source = "hf"
     cfg.data.hf_name = ["HuggingFaceFW/fineweb-edu", "sample-10BT"]
     cfg.data.tokenizer_name = "gpt2"
     cfg.data.max_length = lambda: cfg.model.max_seq_len
@@ -46,12 +47,19 @@ def get_config():
 
     cfg.max_steps = 3
     cfg.generate_every = -1
+    cfg.val_every = -1
+    cfg.val_batches = 0
     cfg.eval_every = -1
     cfg.eval_max_per_task = 10
     cfg.eval_batch_size = 4
     cfg.eval_data_path = "cache"
     cfg.checkpoint_every = -1
     cfg.checkpoint_dir = "checkpoints"
+    cfg.checkpoint_max_to_keep = 1
+    cfg.resume_from = None
+    cfg.profiler.enabled = False
+    cfg.profiler.start_step = 10
+    cfg.profiler.stop_step = 20
     cfg.xpu = "v4"
     cfg.wandb = False
     cfg.wandb_project = "baseline"

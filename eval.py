@@ -25,20 +25,18 @@ EVAL_BUNDLE_URL = "https://karpathy-public.s3.us-west-2.amazonaws.com/eval_bundl
 
 
 def download_eval_bundle(eval_data_path):
-    """Download and extract eval bundle if not already cached. Each host downloads independently."""
+    """Download and extract eval bundle if not already cached."""
     cache_dir = Path(eval_data_path)
     bundle_path = cache_dir / "eval_bundle"
 
-    if not bundle_path.exists():
+    if jax.process_index() == 0 and not bundle_path.exists():
         cache_dir.mkdir(parents=True, exist_ok=True)
         zip_path = cache_dir / "eval_bundle.zip"
 
-        if jax.process_index() == 0:
-            print(f"Downloading eval bundle from {EVAL_BUNDLE_URL}...")
+        print(f"Downloading eval bundle from {EVAL_BUNDLE_URL}...")
         urllib.request.urlretrieve(EVAL_BUNDLE_URL, zip_path)
 
-        if jax.process_index() == 0:
-            print("Extracting eval bundle...")
+        print("Extracting eval bundle...")
         with zipfile.ZipFile(zip_path, "r") as zf:
             zf.extractall(cache_dir)
 

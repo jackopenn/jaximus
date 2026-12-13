@@ -1,7 +1,7 @@
 import jax
 import optax
-from muon import muon
 
+from muon import muon
 from scheduler import (
     warmup_stable_decay_schedule,
     warmup_stable_decay_schedule_py,

@@ -189,7 +189,7 @@ def _make_hash_multipliers(max_ngram, seed):
     return jax.random.randint(key, (max_ngram,), 1, 1000) * 2 + 1
 
 
-def make_model_forward(config):
+def make_model_forward(config, tokenizer=None):
     """Factory that returns forward function with precomputed rope and engram config."""
     rope_cos, rope_sin = precompute_rope_embeddings(
         config.max_seq_len, config.head_dim, config.rope_theta, "bfloat16", sharding=l2p(())
