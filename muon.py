@@ -42,7 +42,9 @@ def layer_shard_orthogonalize(stacked, ns_coeffs, ns_steps, eps):
     # unpad after orthogonalization
     sharding = jax.typeof(stacked).sharding
     mesh, spec = sharding.mesh, sharding.spec
-    sharded_axis = next((i + 1 for i, s in enumerate(spec[1:]) if s is not None), None)
+    sharded_axes = [i + 1 for i, s in enumerate(spec[1:]) if s is not None]
+    assert len(sharded_axes) <= 1, f"layer-sharded muon supports at most one sharded non-layer axis, got {spec}"
+    sharded_axis = sharded_axes[0] if sharded_axes else None
     if sharded_axis is None:
         return orthogonalize(stacked, ns_coeffs, ns_steps, eps)
 
@@ -98,6 +100,9 @@ def scale_by_muon(
     layer_sharding=True,
     adjust_lr_fn="original",
 ):
+    if adjust_lr_fn not in ("original", "match_rms_adamw"):
+        raise ValueError(f"Unknown adjust_lr_fn {adjust_lr_fn!r}; must be 'original' or 'match_rms_adamw'")
+
     def init_fn(params):
         mu = jax.tree.map(jnp.zeros_like, params)
         return MuonState(count=jnp.zeros([], jnp.int32), mu=mu, ns_coeffs=jnp.asarray(ns_coeffs))
