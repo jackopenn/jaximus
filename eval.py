@@ -290,20 +290,11 @@ def evaluate_batch(batch, eval_step_fn, pad_token_id, max_seq_len, eval_batch_si
             actual_tokens = input_ids_np[row_offset, si:ei]
             is_correct = np.all(pred_tokens == actual_tokens)
         else:
-            choice_losses = []
-            skip_example = False
-            for c in range(n_choices):
-                row = row_offset + c
-                si, ei = start_idxs[row], end_idxs[row]
-                # TODO: this happens when one choice is a prefix of another after tokenization.
-                # We should handle this properly, e.g. by scoring full sequences instead of just divergent tokens.
-                if si >= ei:
-                    skip_example = True
-                    break
-                choice_losses.append(losses_np[row, si - 1 : ei - 1].mean())
-            if skip_example:
-                row_offset += n_choices
-                continue
+            # empty span happens when one choice is a token-prefix of another; score it as never chosen
+            choice_losses = [
+                losses_np[r, start_idxs[r] - 1 : end_idxs[r] - 1].mean() if start_idxs[r] < end_idxs[r] else np.inf
+                for r in range(row_offset, row_offset + n_choices)
+            ]
             pred_idx = choice_losses.index(min(choice_losses))
             is_correct = pred_idx == gold_labels[ex_idx]
 
@@ -402,7 +393,7 @@ def evaluate_task(task_config, bundle_path, tokenizer, eval_step_fn, max_seq_len
         results = evaluate_batch(batch, eval_step_fn, pad_token_id, max_seq_len, eval_batch_size)
         correct.extend([float(r) for r in results])
 
-    return sum(correct) / len(correct) if correct else 0.0, task_type
+    return sum(correct) / len(correct) if correct else 0.0
 
 
 def evaluate_model(weights, config, forward_fn, tokenizer, eval_data_path, max_per_task=-1, eval_batch_size=256):
@@ -432,32 +423,21 @@ def evaluate_model(weights, config, forward_fn, tokenizer, eval_data_path, max_p
     random_baselines = load_random_baselines(bundle_path)
 
     results = {}
-    task_types = {}
     for task_config in task_configs:
         label = task_config["label"]
-        score, task_type = evaluate_task(
+        score = evaluate_task(
             task_config, bundle_path, tokenizer, eval_step_fn, max_seq_len, max_per_task, eval_batch_size
         )
         results[label] = score
-        task_types[label] = task_type
 
         if main_process:
             print(f"{label}: {score:.4f}")
 
     centered_results = {}
     for label, score in results.items():
-        task_type = task_types[label]
-        if task_type == "language_modeling":
-            centered_results[label] = score
-        else:
-            baseline = random_baselines.get(label, 0.0)
-            centered_results[label] = (score - baseline) / (1.0 - baseline) if baseline < 1.0 else score
-
-    accuracy_tasks = [k for k, v in task_types.items() if v != "language_modeling"]
-    if accuracy_tasks:
-        core_metric = sum(centered_results[k] for k in accuracy_tasks) / len(accuracy_tasks)
-    else:
-        core_metric = 0.0
+        baseline = random_baselines.get(label, 0.0)
+        centered_results[label] = (score - baseline) / (1.0 - baseline) if baseline < 1.0 else score
+    core_metric = sum(centered_results.values()) / len(centered_results) if centered_results else 0.0
 
     if main_process:
         print(f"\nCORE metric: {core_metric:.4f}")
