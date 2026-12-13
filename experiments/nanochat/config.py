@@ -68,14 +68,17 @@ def get_config():
     cfg.max_steps = lambda: int(
         cfg.target_param_data_ratio * (cfg.model.num_layers * cfg.model.hidden_dim ** 2 * 12 + cfg.model.vocab_size * cfg.model.hidden_dim) // cfg.optimizer.total_batch_size
     )  # params ≈ 12 * L * D² + V * D
-    cfg.generate_every = 99999
-    cfg.val_every = 99999
+    cfg.generate_every = -1
+    cfg.val_every = -1
+    cfg.val_at_end = False
     cfg.val_batches = 50
-    cfg.eval_every = 99999
+    cfg.eval_every = -1
+    cfg.eval_at_end = False
     cfg.eval_max_per_task = 500
     cfg.eval_batch_size = 128
     cfg.eval_data_path = "cache"
     cfg.checkpoint_every = 5000
+    cfg.checkpoint_at_end = True
     cfg.checkpoint_dir = "gs://trm-jax-123/jaximus/checkpoints/nanochat-base-core"
     cfg.checkpoint_max_to_keep = 1
     cfg.resume_from = None

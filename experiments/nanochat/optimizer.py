@@ -108,8 +108,6 @@ def make_optimizer(cfg):
             router,
         ),
     )
-    if cfg.optimizer.accum_steps > 1:
-        tx = optax.MultiSteps(tx, every_k_schedule=cfg.optimizer.accum_steps)
 
     schedule_fns = {
         "lr_embed": make_schedule(embed_lr),

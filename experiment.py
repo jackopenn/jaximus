@@ -44,7 +44,9 @@ class TrainConfig:
     max_steps: int
     generate_every: int
     eval_every: int
+    eval_at_end: bool
     val_every: int
+    val_at_end: bool
     val_batches: int
     eval_max_per_task: int
     eval_batch_size: int
@@ -53,6 +55,7 @@ class TrainConfig:
     wandb_project: str
     xpu: str
     checkpoint: CheckpointConfig
+    checkpoint_at_end: bool
     profiler: ProfilerConfig
     data: DataConfig
 
@@ -67,12 +70,16 @@ class ExperimentSpec:
     make_model_forward: Callable
     make_optimizer: Callable
     make_loss_fn: Callable | None = None
+    estimate_flops_per_token: Callable | None = None
 
 
 def make_train_config(cfg: Any) -> TrainConfig:
     data = cfg.data
     checkpoint = cfg_get(cfg, "checkpoint", None)
     profiler = cfg_get(cfg, "profiler", None)
+    eval_every = cfg_get(cfg, "eval_every", -1)
+    val_every = cfg_get(cfg, "val_every", -1)
+    checkpoint_every = cfg_get(checkpoint, "every", cfg_get(cfg, "checkpoint_every", -1))
 
     return TrainConfig(
         experiment=cfg.experiment,
@@ -80,8 +87,10 @@ def make_train_config(cfg: Any) -> TrainConfig:
         exp_name=cfg_get(cfg, "exp_name", cfg.experiment.split(".")[-1]),
         max_steps=cfg.max_steps,
         generate_every=cfg_get(cfg, "generate_every", -1),
-        eval_every=cfg_get(cfg, "eval_every", -1),
-        val_every=cfg_get(cfg, "val_every", -1),
+        eval_every=eval_every,
+        eval_at_end=cfg_get(cfg, "eval_at_end", eval_every > 0),
+        val_every=val_every,
+        val_at_end=cfg_get(cfg, "val_at_end", val_every > 0),
         val_batches=cfg_get(cfg, "val_batches", 0),
         eval_max_per_task=cfg_get(cfg, "eval_max_per_task", -1),
         eval_batch_size=cfg_get(cfg, "eval_batch_size", 256),
@@ -91,10 +100,11 @@ def make_train_config(cfg: Any) -> TrainConfig:
         xpu=cfg_get(cfg, "xpu", "v4"),
         checkpoint=CheckpointConfig(
             directory=cfg_get(checkpoint, "dir", cfg_get(cfg, "checkpoint_dir", "checkpoints")),
-            every=cfg_get(checkpoint, "every", cfg_get(cfg, "checkpoint_every", -1)),
+            every=checkpoint_every,
             resume_from=cfg_get(checkpoint, "resume_from", cfg_get(cfg, "resume_from", None)),
             max_to_keep=cfg_get(checkpoint, "max_to_keep", cfg_get(cfg, "checkpoint_max_to_keep", 1)),
         ),
+        checkpoint_at_end=cfg_get(cfg, "checkpoint_at_end", checkpoint_every > 0),
         profiler=ProfilerConfig(
             enabled=cfg_get(profiler, "enabled", False),
             start_step=cfg_get(profiler, "start_step", 10),
@@ -145,6 +155,10 @@ def load_experiment(cfg: Any) -> ExperimentSpec:
     if make_loss_fn is not None and not callable(make_loss_fn):
         raise TypeError(f"{cfg.experiment}.model.make_loss_fn exists but is not callable")
 
+    estimate_flops_per_token = getattr(model_module, "estimate_flops_per_token", None)
+    if estimate_flops_per_token is not None and not callable(estimate_flops_per_token):
+        raise TypeError(f"{cfg.experiment}.model.estimate_flops_per_token exists but is not callable")
+
     return ExperimentSpec(
         name=cfg.experiment,
         config=cfg,
@@ -154,6 +168,7 @@ def load_experiment(cfg: Any) -> ExperimentSpec:
         make_model_forward=make_model_forward,
         make_optimizer=make_optimizer,
         make_loss_fn=make_loss_fn,
+        estimate_flops_per_token=estimate_flops_per_token,
     )
 
 

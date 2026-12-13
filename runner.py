@@ -1,7 +1,6 @@
 import os
 from dataclasses import dataclass
 from datetime import datetime
-from pathlib import Path
 from typing import Any, Callable
 
 import jax
@@ -43,18 +42,47 @@ def resolve_loss_fn(spec, forward_fn, cfg):
     return spec.make_loss_fn(forward_fn, cfg)
 
 
-def make_train_step(optimizer, model_weights, opt_state, loss_fn, pack_documents: bool = False):
+def make_train_step(optimizer, model_weights, opt_state, loss_fn, accum_steps: int = 1, pack_documents: bool = False):
+    if accum_steps < 1:
+        raise ValueError(f"accum_steps must be >= 1, got {accum_steps}")
+
     model_weights_sharding = jax.tree.map(lambda x: x.sharding, model_weights)
     opt_state_sharding = jax.tree.map(lambda x: x.sharding, opt_state)
-    input_sharding = l2p(("batch", "seq"))
-    batch_sharding = (input_sharding, input_sharding, input_sharding) if pack_documents else (input_sharding, input_sharding)
+    n_fields = 3 if pack_documents else 2
+
+    if accum_steps == 1:
+        input_sharding = l2p(("batch", "seq"))
+        batch_sharding = (input_sharding,) * n_fields
+
+        @jax.jit(
+            in_shardings=(model_weights_sharding, opt_state_sharding, batch_sharding),
+            out_shardings=(model_weights_sharding, opt_state_sharding, None, None),
+        )
+        def train_step(model_weights, opt_state, batch):
+            loss, grads = jax.value_and_grad(loss_fn)(model_weights, batch)
+            updates, opt_state = optimizer.update(grads, opt_state, model_weights)
+            return optax.apply_updates(model_weights, updates), opt_state, loss, optax.global_norm(grads)
+
+        return train_step, input_sharding
+
+    input_sharding = l2p((None, "batch", "seq"))
+    batch_sharding = (input_sharding,) * n_fields
 
     @jax.jit(
         in_shardings=(model_weights_sharding, opt_state_sharding, batch_sharding),
         out_shardings=(model_weights_sharding, opt_state_sharding, None, None),
     )
-    def train_step(model_weights, opt_state, batch):
-        loss, grads = jax.value_and_grad(loss_fn)(model_weights, batch)
+    def train_step(model_weights, opt_state, micro_batches):
+        def accum_body(carry, micro_batch):
+            loss_sum, grad_sum = carry
+            loss, grads = jax.value_and_grad(loss_fn)(model_weights, micro_batch)
+            grad_sum = jax.tree.map(lambda a, b: a + b, grad_sum, grads)
+            return (loss_sum + loss, grad_sum), None
+
+        init_carry = (jnp.zeros((), dtype=jnp.float32), jax.tree.map(jnp.zeros_like, model_weights))
+        (loss_sum, grad_sum), _ = jax.lax.scan(accum_body, init_carry, micro_batches)
+        loss = loss_sum / accum_steps
+        grads = jax.tree.map(lambda g: g / accum_steps, grad_sum)
         updates, opt_state = optimizer.update(grads, opt_state, model_weights)
         return optax.apply_updates(model_weights, updates), opt_state, loss, optax.global_norm(grads)
 
@@ -64,7 +92,7 @@ def make_train_step(optimizer, model_weights, opt_state, loss_fn, pack_documents
 def make_val_step(model_weights, loss_fn, pack_documents: bool = False):
     model_weights_sharding = jax.tree.map(lambda x: x.sharding, model_weights)
     input_sharding = l2p(("batch", "seq"))
-    batch_sharding = (input_sharding, input_sharding, input_sharding) if pack_documents else (input_sharding, input_sharding)
+    batch_sharding = (input_sharding,) * (3 if pack_documents else 2)
 
     @jax.jit(in_shardings=(model_weights_sharding, batch_sharding), out_shardings=None)
     def val_step(model_weights, batch):
@@ -89,13 +117,24 @@ def create_checkpoint_manager(checkpoint_dir: str, max_to_keep: int = 1) -> ocp.
     )
 
 
-def _manager_for_resume_path(resume_from: str) -> tuple[ocp.CheckpointManager, int]:
-    path = Path(resume_from.rstrip("/"))
+def parse_resume_path(resume_from: str) -> tuple[str, int]:
+    """Split a local or gs:// checkpoint step path into (parent_dir, step)."""
+    cleaned = resume_from.rstrip("/")
+    if "/" not in cleaned:
+        raise ValueError("resume_from path must point to a numeric Orbax checkpoint step directory")
+    parent, step_str = cleaned.rsplit("/", 1)
+    if not parent or parent == "gs:/":
+        raise ValueError(f"Invalid resume_from path: {resume_from!r}")
     try:
-        step = int(path.name)
+        step = int(step_str)
     except ValueError as exc:
         raise ValueError("resume_from path must point to a numeric Orbax checkpoint step directory") from exc
-    return create_checkpoint_manager(str(path.parent)), step
+    return parent, step
+
+
+def _manager_for_resume_path(resume_from: str) -> tuple[ocp.CheckpointManager, int]:
+    parent, step = parse_resume_path(resume_from)
+    return create_checkpoint_manager(parent), step
 
 
 def restore_train_state(
@@ -135,7 +174,7 @@ class Profiler:
             return
 
         os.makedirs(cfg.directory, exist_ok=True)
-        self.profile_dir = f"{cfg.directory}/{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+        self.profile_dir = os.path.join(cfg.directory, datetime.now().strftime("%Y%m%d_%H%M%S"))
         self.options = jax.profiler.ProfileOptions()
         self.options.host_tracer_level = 3
         if jax.default_backend() == "gpu":
@@ -154,7 +193,7 @@ class Profiler:
             return
         jax.profiler.stop_trace()
         self.active = False
-        self.wandb_run.log_artifact(f"{os.getcwd()}/{self.profile_dir}/", name=f"{self.wandb_run.id}_profile", type="profile")
+        self.wandb_run.log_artifact(os.path.abspath(self.profile_dir), name=f"{self.wandb_run.id}_profile", type="profile")
 
     def close(self) -> None:
         if self.active:

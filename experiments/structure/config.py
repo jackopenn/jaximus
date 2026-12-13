@@ -77,14 +77,17 @@ def get_config():
     cfg.max_steps = _compute_max_steps
 
     cfg.generate_every = -1
-    cfg.val_every = 999999
+    cfg.val_every = -1
+    cfg.val_at_end = True
     cfg.val_batches = 50
     cfg.val_batch_size = 256
     cfg.eval_every = -1
+    cfg.eval_at_end = False
     cfg.eval_max_per_task = 500
     cfg.eval_batch_size = 128
     cfg.eval_data_path = "cache"
     cfg.checkpoint_every = -1
+    cfg.checkpoint_at_end = False
     cfg.checkpoint_dir = lambda: f"gs://trm-jax-123/jaximus/checkpoints/structure/{cfg.exp_name}"
     cfg.checkpoint_max_to_keep = 1
     cfg.resume_from = None
