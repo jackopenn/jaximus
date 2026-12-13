@@ -19,8 +19,8 @@ from jax.experimental import multihost_utils
 from jax.sharding import AxisType
 from sws import run
 
+from core_eval import evaluate_model
 from data.builders import build_dataset, build_tokenizer, has_validation_data
-from eval import evaluate_model
 from experiment import cfg_get, load_experiment, make_train_config, validate_optimizer_result
 from generate import generate
 from parallel import set_sharding_strategy

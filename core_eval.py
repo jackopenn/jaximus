@@ -6,9 +6,9 @@ https://arxiv.org/abs/2406.11794
 import csv
 import json
 import random
-import time
 import urllib.request
 import zipfile
+from functools import partial
 from pathlib import Path
 
 import jax
@@ -16,34 +16,38 @@ import jax.numpy as jnp
 import numpy as np
 import optax
 import yaml
-from jax.sharding import PartitionSpec as P
+from jax.experimental import multihost_utils
 from jax.sharding import reshard
 from jinja2 import Template
 from tqdm import tqdm
+
+from parallel import l2p
 
 EVAL_BUNDLE_URL = "https://karpathy-public.s3.us-west-2.amazonaws.com/eval_bundle.zip"
 
 
 def download_eval_bundle(eval_data_path):
-    """Download and extract eval bundle if not already cached."""
+    """Download and extract eval bundle on any host that does not already have it cached."""
     cache_dir = Path(eval_data_path)
     bundle_path = cache_dir / "eval_bundle"
 
-    if jax.process_index() == 0 and not bundle_path.exists():
+    if not bundle_path.exists():
         cache_dir.mkdir(parents=True, exist_ok=True)
-        zip_path = cache_dir / "eval_bundle.zip"
+        zip_path = cache_dir / f"eval_bundle_{jax.process_index()}.zip"
 
-        print(f"Downloading eval bundle from {EVAL_BUNDLE_URL}...")
+        if jax.process_index() == 0:
+            print(f"Downloading eval bundle from {EVAL_BUNDLE_URL}...")
         urllib.request.urlretrieve(EVAL_BUNDLE_URL, zip_path)
 
-        print("Extracting eval bundle...")
+        if jax.process_index() == 0:
+            print("Extracting eval bundle...")
         with zipfile.ZipFile(zip_path, "r") as zf:
             zf.extractall(cache_dir)
 
-        zip_path.unlink()
+        zip_path.unlink(missing_ok=True)
 
     if jax.process_count() > 1:
-        jax.experimental.multihost_utils.sync_global_devices("eval_bundle_download")
+        multihost_utils.sync_global_devices("eval_bundle_download")
 
     return bundle_path
 
@@ -143,7 +147,7 @@ def stack_sequences(tokens, pad_token_id):
     input_ids = np.full((bsz, seq_len), pad_token_id, dtype=np.int32)
     for i, x in enumerate(tokens):
         input_ids[i, : len(x)] = x
-    return jnp.array(input_ids)
+    return input_ids
 
 
 def batch_sequences_mc(tokenizer, prompts, bos_token_id):
@@ -250,7 +254,7 @@ def prepare_batch(data, indices, tokenizer, task_meta, bos_token_id, max_seq_len
     }
 
 
-def evaluate_batch(batch, eval_step_fn, pad_token_id, max_seq_len, eval_batch_size, timing=False):
+def evaluate_batch(batch, eval_step_fn, pad_token_id, max_seq_len, eval_batch_size):
     """Evaluate a batch and return list of is_correct per example."""
     tokens = batch["tokens"]
     start_idxs = batch["start_idxs"]
@@ -262,19 +266,10 @@ def evaluate_batch(batch, eval_step_fn, pad_token_id, max_seq_len, eval_batch_si
     if not tokens:
         return []
 
-    t0 = time.perf_counter() if timing else 0
-    input_ids = stack_sequences(tokens, pad_token_id)
-    t1 = time.perf_counter() if timing else 0
-
-    losses, predictions = forward_model(eval_step_fn, input_ids, max_seq_len, eval_batch_size)
-    jax.block_until_ready((losses, predictions))
-    t2 = time.perf_counter() if timing else 0
-
-    # Transfer to CPU once, then do all slicing on numpy
-    losses_np = np.asarray(losses)
-    predictions_np = np.asarray(predictions)
-    input_ids_np = np.asarray(input_ids)
-    t3 = time.perf_counter() if timing else 0
+    input_ids_np = stack_sequences(tokens, pad_token_id)
+    losses_np, predictions_np = forward_model(
+        eval_step_fn, input_ids_np, max_seq_len, eval_batch_size, pad_token_id=pad_token_id
+    )
 
     results = []
     row_offset = 0
@@ -284,68 +279,68 @@ def evaluate_batch(batch, eval_step_fn, pad_token_id, max_seq_len, eval_batch_si
             si, ei = start_idxs[row_offset], end_idxs[row_offset]
             pred_tokens = predictions_np[row_offset, si - 1 : ei - 1]
             actual_tokens = input_ids_np[row_offset, si:ei]
-            is_correct = np.all(pred_tokens == actual_tokens)
+            is_correct = bool(np.all(pred_tokens == actual_tokens))
         else:
-            choice_losses = []
-            skip_example = False
-            for c in range(n_choices):
-                row = row_offset + c
-                si, ei = start_idxs[row], end_idxs[row]
-                # TODO: this happens when one choice is a prefix of another after tokenization.
-                # We should handle this properly, e.g. by scoring full sequences instead of just divergent tokens.
-                if si >= ei:
-                    skip_example = True
-                    break
-                choice_losses.append(losses_np[row, si - 1 : ei - 1].mean())
-            if skip_example:
-                row_offset += n_choices
-                continue
+            # Empty continuation span occurs when one choice is a token-prefix of another; score as +inf.
+            choice_losses = [
+                float(losses_np[r, start_idxs[r] - 1 : end_idxs[r] - 1].mean()) if start_idxs[r] < end_idxs[r] else np.inf
+                for r in range(row_offset, row_offset + n_choices)
+            ]
             pred_idx = choice_losses.index(min(choice_losses))
             is_correct = pred_idx == gold_labels[ex_idx]
 
         results.append(is_correct)
         row_offset += n_choices
 
-    t4 = time.perf_counter() if timing else 0
-
-    if timing:
-        print(f"stack: {t1 - t0:.3f}s, forward: {t2 - t1:.3f}s, transfer: {t3 - t2:.3f}s, extract: {t4 - t3:.3f}s")
-
     return results
 
 
+@partial(jax.jit, static_argnums=(0,))
+def _eval_step(forward_fn, input_ids, weights):
+    logits = forward_fn(input_ids, weights)
+    target_ids = jnp.roll(input_ids, -1, axis=-1)
+    losses = optax.softmax_cross_entropy_with_integer_labels(logits, target_ids)
+    predictions = jnp.argmax(logits, axis=-1)
+    losses = reshard(losses, l2p(("batch", "seq")))
+    predictions = reshard(predictions, l2p(("batch", "seq")))
+    return losses, predictions
+
+
 def make_eval_step(forward_fn, weights):
-    """Create a JIT-compiled eval step function with weights bound."""
-    weights_sharding = jax.tree.map(lambda x: x.sharding, weights)
-
-    def eval_step(input_ids, weights):
-        logits = forward_fn(input_ids, weights)
-        target_ids = jnp.roll(input_ids, -1, axis=-1)
-        losses = optax.softmax_cross_entropy_with_integer_labels(logits, target_ids)
-        predictions = jnp.argmax(logits, axis=-1)
-        # Reshard outputs to replicated for easy slicing
-        losses = reshard(losses, P(None, None))
-        predictions = reshard(predictions, P(None, None))
-        return losses, predictions
-
-    jitted_step = jax.jit(eval_step, in_shardings=(P(None, None), weights_sharding), out_shardings=(P(), P()))
-    return lambda input_ids: jitted_step(input_ids, weights)
+    """Return callable eval step reusing module-level JIT cache keyed by forward_fn."""
+    return lambda input_ids: _eval_step(forward_fn, input_ids, weights)
 
 
-def forward_model(eval_step_fn, input_ids, max_seq_len, eval_batch_size):
-    """Run JIT-compiled eval step with fixed shape padding."""
-    batch_size, seq_len = input_ids.shape
+def forward_model(eval_step_fn, input_ids, max_seq_len, eval_batch_size, pad_token_id=0):
+    """Run JIT-compiled eval step with fixed-shape padding sharded across data devices."""
+    input_ids_np = np.asarray(input_ids, dtype=np.int32)
+    batch_size, seq_len = input_ids_np.shape
+    if batch_size > eval_batch_size:
+        raise ValueError(f"Eval batch has {batch_size} rows, exceeding eval_batch_size={eval_batch_size}")
 
-    # Pad to fixed shape (eval_batch_size, max_seq_len) for JIT stability
-    batch_pad = eval_batch_size - batch_size
+    n_devices = jax.device_count()
+    padded_batch_size = ((eval_batch_size + n_devices - 1) // n_devices) * n_devices
+    batch_pad = padded_batch_size - batch_size
     seq_pad = max_seq_len - seq_len
     if batch_pad > 0 or seq_pad > 0:
-        input_ids = jnp.pad(input_ids, [(0, batch_pad), (0, seq_pad)], constant_values=0)
+        input_ids_np = np.pad(input_ids_np, [(0, batch_pad), (0, seq_pad)], constant_values=pad_token_id)
 
-    losses, predictions = eval_step_fn(input_ids)
+    local_bs = padded_batch_size // jax.process_count()
+    start = jax.process_index() * local_bs
+    local_ids = input_ids_np[start : start + local_bs]
+    sharded_ids = jax.make_array_from_process_local_data(l2p(("batch", "seq")), local_ids)
 
-    # Slice back to original size
-    return losses[:batch_size, :seq_len], predictions[:batch_size, :seq_len]
+    losses, predictions = eval_step_fn(sharded_ids)
+    all_losses, all_preds = multihost_utils.process_allgather((losses, predictions), tiled=True)
+    return np.asarray(all_losses)[:batch_size, :seq_len], np.asarray(all_preds)[:batch_size, :seq_len]
+
+
+def _resolve_bos_token_id(tokenizer) -> int:
+    if tokenizer.bos_token_id is not None:
+        return int(tokenizer.bos_token_id)
+    if tokenizer.eos_token_id is not None:
+        return int(tokenizer.eos_token_id)
+    return 0
 
 
 def evaluate_task(task_config, bundle_path, tokenizer, eval_step_fn, max_seq_len, max_per_task=-1, eval_batch_size=256):
@@ -362,7 +357,7 @@ def evaluate_task(task_config, bundle_path, tokenizer, eval_step_fn, max_seq_len
 
     task_meta = {"task_type": task_type, "num_fewshot": num_fewshot, "continuation_delimiter": continuation_delimiter}
     main_process = jax.process_index() == 0
-    bos_token_id = tokenizer.bos_token_id or 0
+    bos_token_id = _resolve_bos_token_id(tokenizer)
     pad_token_id = bos_token_id
 
     correct = []
@@ -379,7 +374,11 @@ def evaluate_task(task_config, bundle_path, tokenizer, eval_step_fn, max_seq_len
         else:  # language_modeling
             num_choices = 1
 
-        # If adding this example would exceed batch size, process current batch first
+        if num_choices > eval_batch_size:
+            raise ValueError(
+                f"Task {label!r} example {idx} has {num_choices} choices, exceeding eval_batch_size={eval_batch_size}"
+            )
+
         if pending_rows + num_choices > eval_batch_size and pending_rows > 0:
             batch = prepare_batch(data, pending_indices, tokenizer, task_meta, bos_token_id, max_seq_len)
             results = evaluate_batch(batch, eval_step_fn, pad_token_id, max_seq_len, eval_batch_size)
@@ -392,71 +391,42 @@ def evaluate_task(task_config, bundle_path, tokenizer, eval_step_fn, max_seq_len
         pending_indices.append(idx)
         pending_rows += num_choices
 
-    # Process final batch
     if pending_indices:
         batch = prepare_batch(data, pending_indices, tokenizer, task_meta, bos_token_id, max_seq_len)
         results = evaluate_batch(batch, eval_step_fn, pad_token_id, max_seq_len, eval_batch_size)
         correct.extend([float(r) for r in results])
 
-    return sum(correct) / len(correct) if correct else 0.0, task_type
+    return sum(correct) / len(correct) if correct else 0.0
 
 
 def evaluate_model(weights, config, forward_fn, tokenizer, eval_data_path, max_per_task=-1, eval_batch_size=256):
-    """
-    Evaluate model on CORE benchmark tasks.
-
-    Args:
-        weights: ModelWeights dataclass (JAX pytree)
-        config: Model config with hidden_dim, max_seq_len, rope_theta, etc.
-        forward_fn: model_forward(x, weights, config, rope_cos, rope_sin, mask) -> logits
-        tokenizer: HuggingFace tokenizer
-        eval_data_path: Path to eval data cache (local or gs://)
-        max_per_task: Limit examples per task for debugging (-1 = all)
-        eval_batch_size: Number of examples to batch together (default 256)
-
-    Returns:
-        dict with results, centered_results, core_metric
-    """
+    """Evaluate model on CORE benchmark tasks (matching DCLM / nanochat CORE averaging)."""
     bundle_path = download_eval_bundle(eval_data_path)
     main_process = jax.process_index() == 0
     max_seq_len = getattr(config, "max_seq_len", 2048)
 
-    if tokenizer.pad_token is None:
-        tokenizer.pad_token = tokenizer.eos_token
-
-    # Create JIT-compiled eval step
     eval_step_fn = make_eval_step(forward_fn, weights)
 
     task_configs = load_core_config(bundle_path)
     random_baselines = load_random_baselines(bundle_path)
 
     results = {}
-    task_types = {}
     for task_config in task_configs:
         label = task_config["label"]
-        score, task_type = evaluate_task(
+        score = evaluate_task(
             task_config, bundle_path, tokenizer, eval_step_fn, max_seq_len, max_per_task, eval_batch_size
         )
         results[label] = score
-        task_types[label] = task_type
 
         if main_process:
             print(f"{label}: {score:.4f}")
 
     centered_results = {}
     for label, score in results.items():
-        task_type = task_types[label]
-        if task_type == "language_modeling":
-            centered_results[label] = score
-        else:
-            baseline = random_baselines.get(label, 0.0)
-            centered_results[label] = (score - baseline) / (1.0 - baseline) if baseline < 1.0 else score
+        baseline = random_baselines.get(label, 0.0)
+        centered_results[label] = (score - baseline) / (1.0 - baseline) if baseline < 1.0 else score
 
-    accuracy_tasks = [k for k, v in task_types.items() if v != "language_modeling"]
-    if accuracy_tasks:
-        core_metric = sum(centered_results[k] for k in accuracy_tasks) / len(accuracy_tasks)
-    else:
-        core_metric = 0.0
+    core_metric = sum(centered_results.values()) / len(centered_results) if centered_results else 0.0
 
     if main_process:
         print(f"\nCORE metric: {core_metric:.4f}")
@@ -465,5 +435,5 @@ def evaluate_model(weights, config, forward_fn, tokenizer, eval_data_path, max_p
 
 
 if __name__ == "__main__":
-    print("Usage: from eval import evaluate_model")
-    print("       results = evaluate_model(weights, config, model_forward, tokenizer)")
+    print("Usage: from core_eval import evaluate_model")
+    print("       results = evaluate_model(weights, config, model_forward, tokenizer, eval_data_path)")
