@@ -244,9 +244,9 @@ def _model_forward_with_engram_lite(
     input_ids = x
     x = weights.embed.at[x].get(out_sharding=l2p(("batch", "act_seq", "act_embed"))).astype(jnp.bfloat16)
 
-    # Compute bigram embeddings once (pad first position with zeros)
+    # Compute bigram embeddings once (first position uses the reserved last row)
     hash_indices = bigram_hash(input_ids, table_size, compression_map)
-    hash_indices = jnp.pad(hash_indices, ((0, 0), (1, 0)), constant_values=0)
+    hash_indices = jnp.pad(hash_indices, ((0, 0), (1, 0)), constant_values=table_size - 1)
     bigram_embed = (
         weights.engram.embeddings.at[hash_indices]
         .get(out_sharding=l2p(("batch", "act_seq", "act_embed")))
@@ -339,9 +339,9 @@ def _model_forward_with_engram_attention(
     input_ids = x
     x = weights.embed.at[x].get(out_sharding=l2p(("batch", "act_seq", "act_embed"))).astype(jnp.bfloat16)
 
-    # Compute bigram embeddings once (pad first position with zeros)
+    # Compute bigram embeddings once (first position uses the reserved last row)
     hash_indices = bigram_hash(input_ids, table_size, compression_map)
-    hash_indices = jnp.pad(hash_indices, ((0, 0), (1, 0)), constant_values=0)
+    hash_indices = jnp.pad(hash_indices, ((0, 0), (1, 0)), constant_values=table_size - 1)
     bigram_embed = (
         weights.engram.embeddings.at[hash_indices]
         .get(out_sharding=l2p(("batch", "act_seq", "act_embed")))

@@ -1,3 +1,4 @@
+import itertools
 from dataclasses import dataclass
 from functools import partial
 from typing import List, Optional, Tuple
@@ -18,6 +19,7 @@ class EngramConfig:
 
     vocab_size: int              # total vocab size
     head_offsets: jax.Array      # [n_total_heads] offsets for per-head vocab
+    head_moduli: jax.Array       # [n_total_heads] distinct primes <= per_head_vocab, one hash per head
     multipliers: jax.Array       # [max_ngram] XOR hash multipliers
     ngrams: Tuple[int, ...]      # which n-grams to use, e.g. (2, 3)
     n_heads: int                 # heads per n-gram type
@@ -128,12 +130,12 @@ def hash_ngrams_multihead(x, engram_cfg):
     for ngram_idx, n in enumerate(engram_cfg.ngrams):
         mix = x * engram_cfg.multipliers[0]
         for k in range(1, n):
-            shifted = jnp.pad(x[:, :-k], ((0, 0), (k, 0)), constant_values=0)
+            shifted = jnp.pad(x[:, :-k], ((0, 0), (k, 0)), constant_values=-1)
             mix = jnp.bitwise_xor(mix, shifted * engram_cfg.multipliers[k])
 
         for h in range(engram_cfg.n_heads):
             head_idx = ngram_idx * engram_cfg.n_heads + h
-            all_hashes.append(mix % engram_cfg.per_head_vocab + engram_cfg.head_offsets[head_idx])
+            all_hashes.append(mix % engram_cfg.head_moduli[head_idx] + engram_cfg.head_offsets[head_idx])
 
     return jnp.stack(all_hashes, axis=-1)
 
@@ -203,7 +205,15 @@ def make_model_forward(config, tokenizer=None):
         engram_cfg = EngramConfig(
             vocab_size=cfg_e.vocab_size,
             head_offsets=jnp.arange(n_total_heads) * per_head_vocab,
-            multipliers=_make_hash_multipliers(max(ngrams), getattr(config, "seed", 42)),
+            head_moduli=jnp.array(
+                list(
+                    itertools.islice(
+                        (p for p in range(per_head_vocab, 1, -1) if all(p % d for d in range(2, int(p**0.5) + 1))),
+                        n_total_heads,
+                    )
+                )
+            ),
+            multipliers=_make_hash_multipliers(max(ngrams), cfg_e.hash_seed),
             ngrams=ngrams,
             n_heads=cfg_e.n_heads,
             per_head_vocab=per_head_vocab,

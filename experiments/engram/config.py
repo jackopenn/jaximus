@@ -27,6 +27,7 @@ def get_config():
     cfg.model.engram.ngrams = [2, 3]             # which n-grams to use
     cfg.model.engram.layer_ids = [1, 5]         # layers to apply engram (0-index)
     cfg.model.engram.kernel_size = 4
+    cfg.model.engram.hash_seed = lambda: cfg.seed
     cfg.model.engram.lr_multiplier = 5.0         # 5x learning rate for engram
     cfg.model.engram.weight_decay = 0.0          # no weight decay for engram
 

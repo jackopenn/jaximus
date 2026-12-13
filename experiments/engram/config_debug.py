@@ -27,6 +27,7 @@ def get_config():
     cfg.model.engram.embed_dim = 8
     cfg.model.engram.layer_ids = [1, 3]
     cfg.model.engram.kernel_size = 4
+    cfg.model.engram.hash_seed = lambda: cfg.seed
     cfg.model.engram.lr_multiplier = 5.0
     cfg.model.engram.weight_decay = 0.0
 
