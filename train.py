@@ -13,6 +13,7 @@ if os.environ.get("JAX_MULTIHOST", "0") == "1":
 
 import wandb
 from jax import numpy as jnp
+from jax.experimental import multihost_utils
 from jax.sharding import AxisType
 from sws import run
 
@@ -78,9 +79,9 @@ def train(cfg):
     tokenizer = build_tokenizer(cfg.data)
     dataset = build_dataset(cfg, split="train", tokenizer=tokenizer)
 
-    do_val = train_cfg.val_every > 0 and has_validation_data(cfg)
-    if do_val:
-        make_val_dataset = lambda: build_dataset(cfg, split="val", tokenizer=tokenizer)
+    do_val = train_cfg.val_every > 0
+    if do_val and (train_cfg.val_batches <= 0 or not has_validation_data(cfg)):
+        raise ValueError("val_every > 0 requires val_batches > 0 and data.val_split or data.val_data_files")
 
     set_sharding_strategy(cfg.parallel.strategy)
     model_config = cfg.model
@@ -135,6 +136,19 @@ def train(cfg):
     train_step, input_sharding = make_train_step(tx, model_weights, opt_state, loss_fn)
     if do_val:
         val_step, val_input_sharding = make_val_step(model_weights, loss_fn)
+
+        def run_val(model_weights, step):
+            val_iter = iter(build_dataset(cfg, split="val", tokenizer=tokenizer))
+            val_loss_sum = jnp.zeros(())
+            for _ in range(train_cfg.val_batches):
+                val_batch = jax.tree.map(
+                    lambda x: jax.make_array_from_process_local_data(val_input_sharding, x), next(val_iter)
+                )
+                val_loss_sum += val_step(model_weights, val_batch)
+            val_loss = float(val_loss_sum) / train_cfg.val_batches
+            if main_process:
+                print(f"val_loss: {val_loss:.4f}")
+                wandb_run.log({"val/loss": val_loss}, step=step)
 
     train_iter = iter(dataset)
     micro_step = (step - 1) * accum_steps
@@ -198,24 +212,14 @@ def train(cfg):
                 wandb_run.log({"eval/core_metric": eval_results["core_metric"]}, step=step)
 
         if do_val and step % train_cfg.val_every == 0:
-            val_iter = iter(make_val_dataset())
-            val_loss_sum = jnp.zeros(())
-            for _ in range(train_cfg.val_batches):
-                val_batch = jax.tree.map(
-                    lambda x: jax.make_array_from_process_local_data(val_input_sharding, x), next(val_iter)
-                )
-                val_loss_sum += val_step(model_weights, val_batch)
-            val_loss = float(val_loss_sum) / train_cfg.val_batches
-            if main_process:
-                print(f"val_loss: {val_loss:.4f}")
-                wandb_run.log({"val/loss": val_loss}, step=step)
+            run_val(model_weights, step)
 
         loss_sum = 0.0
         t0 = time.time()
         step += 1
 
     profiler.close()
-    jax.experimental.multihost_utils.sync_global_devices("loop_complete")
+    multihost_utils.sync_global_devices("loop_complete")
 
     if train_cfg.checkpoint.every > 0 and checkpoint_manager.latest_step() != train_cfg.max_steps:
         state = TrainState(
@@ -226,17 +230,7 @@ def train(cfg):
             _maybe_log_model_artifact(wandb_run, train_cfg.checkpoint.directory, train_cfg.max_steps)
 
     if do_val and train_cfg.max_steps % train_cfg.val_every != 0:
-        val_iter = iter(make_val_dataset())
-        val_loss_sum = jnp.zeros(())
-        for _ in range(train_cfg.val_batches):
-            val_batch = jax.tree.map(
-                lambda x: jax.make_array_from_process_local_data(val_input_sharding, x), next(val_iter)
-            )
-            val_loss_sum += val_step(model_weights, val_batch)
-        val_loss = float(val_loss_sum) / train_cfg.val_batches
-        if main_process:
-            print(f"val_loss: {val_loss:.4f}")
-            wandb_run.log({"val/loss": val_loss}, step=train_cfg.max_steps)
+        run_val(model_weights, train_cfg.max_steps)
 
     if train_cfg.eval_every > 0:
         eval_results = evaluate_model(
@@ -260,7 +254,7 @@ def train(cfg):
         train_logger.flush()
         wandb_run.finish()
 
-    jax.experimental.multihost_utils.sync_global_devices("train_complete")
+    multihost_utils.sync_global_devices("train_complete")
 
 
 def main(cfg):
