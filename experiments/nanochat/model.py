@@ -162,7 +162,7 @@ def make_model_forward(config, tokenizer=None):
 def model_forward(x, weights, config, rope_cos, rope_sin, resid_scale, window_sizes, mask=None):
     """Forward pass: pre-norm RMSNorm, RoPE, QK norm, relu_squared MLP, softcap=15.0, bfloat16, value embeds, resid lambdas, Complete(d)P, sliding window."""
     eps = config.norm_epsilon
-    N, K, H = config.num_attention_heads, config.num_key_value_heads, config.head_dim
+    N, K = config.num_attention_heads, config.num_key_value_heads
     tokens = x  # save for value embedding lookup
     B, S = x.shape
 

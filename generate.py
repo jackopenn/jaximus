@@ -99,7 +99,8 @@ def generate(
     indices = jax.make_array_from_process_local_data(l2p(("batch",)), local_indices)
 
     sample_fn = _make_sample_batch(forward_fn)
-    generated = sample_fn(weights, tokens, max_prompt_len, gen_len, top_k, temperature, jax.random.PRNGKey(seed))
+    key = jax.random.fold_in(jax.random.PRNGKey(seed), jax.process_index())
+    generated = sample_fn(weights, tokens, max_prompt_len, gen_len, top_k, temperature, key)
 
     all_generated = jax.experimental.multihost_utils.process_allgather(generated, tiled=True)
     all_indices = jax.experimental.multihost_utils.process_allgather(indices, tiled=True)

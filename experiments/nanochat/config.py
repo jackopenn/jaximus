@@ -35,6 +35,7 @@ def get_config():
     cfg.model.completedp.base_unembed_std = 0.001  # base init std for unembedding
 
     # Data
+    cfg.data.source = "hf"
     cfg.data.hf_name = ["karpathy/fineweb-edu-100b-shuffle", "default"]
     cfg.data.tokenizer_name = "gpt2"
     cfg.data.max_length = lambda: cfg.model.max_seq_len
@@ -74,6 +75,11 @@ def get_config():
     cfg.eval_data_path = "cache"
     cfg.checkpoint_every = 5000
     cfg.checkpoint_dir = "gs://trm-jax-123/jaximus/checkpoints/nanochat-base-core"
+    cfg.checkpoint_max_to_keep = 1
+    cfg.resume_from = None
+    cfg.profiler.enabled = False
+    cfg.profiler.start_step = 10
+    cfg.profiler.stop_step = 20
     cfg.xpu = "v4"
     cfg.wandb = True
     cfg.wandb_project = "nanochat"

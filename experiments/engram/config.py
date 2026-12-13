@@ -30,6 +30,7 @@ def get_config():
     cfg.model.engram.lr_multiplier = 5.0         # 5x learning rate for engram
     cfg.model.engram.weight_decay = 0.0          # no weight decay for engram
 
+    cfg.data.source = "hf"
     cfg.data.hf_name = ["karpathy/fineweb-edu-100b-shuffle", "default"]
     cfg.data.tokenizer_name = "gpt2"
     cfg.data.max_length = lambda: cfg.model.max_seq_len
@@ -48,12 +49,19 @@ def get_config():
 
     cfg.max_steps = int(8.92e9 // tokens_per_batch)
     cfg.generate_every = 500
+    cfg.val_every = -1
+    cfg.val_batches = 0
     cfg.eval_every = 1000
     cfg.eval_max_per_task = 500
     cfg.eval_batch_size = 128
     cfg.eval_data_path = "cache"
     cfg.checkpoint_every = 5000
     cfg.checkpoint_dir = "gs://trm-jax-123/jaximus/checkpoints/engram"
+    cfg.checkpoint_max_to_keep = 1
+    cfg.resume_from = None
+    cfg.profiler.enabled = False
+    cfg.profiler.start_step = 10
+    cfg.profiler.stop_step = 20
     cfg.xpu = "v4"
     cfg.wandb = True
     cfg.wandb_project = "engram"

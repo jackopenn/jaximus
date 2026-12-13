@@ -10,18 +10,25 @@ class HFStreamingDataSource(grain.sources.RandomAccessDataSource):
     def __init__(self, iterable_ds):
         self._ds = iterable_ds
         self._it = None
+        self._next_record_key = 0
 
     def __len__(self) -> int:
         return 10_000_000_000
 
     def __getitem__(self, record_key: int):
-        if self._it is None:
+        if self._it is None or record_key < self._next_record_key:
             self._it = iter(self._ds)
-        try:
-            return next(self._it)
-        except StopIteration:
-            self._it = iter(self._ds)
-            return next(self._it)
+            self._next_record_key = 0
+
+        item = None
+        while self._next_record_key <= record_key:
+            try:
+                item = next(self._it)
+            except StopIteration:
+                self._it = iter(self._ds)
+                item = next(self._it)
+            self._next_record_key += 1
+        return item
 
 
 def get_hf_dataset(

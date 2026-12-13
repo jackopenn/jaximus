@@ -27,6 +27,7 @@ def get_config():
     cfg.model.canon_depth = 4
     cfg.model.canon_init = "uniform"
 
+    cfg.data.source = "hf"
     cfg.data.hf_name = ["HuggingFaceFW/fineweb-edu", "sample-100BT"]
     cfg.data.tokenizer_name = "gpt2"
     cfg.data.max_length = lambda: cfg.model.max_seq_len
@@ -44,12 +45,19 @@ def get_config():
 
     cfg.max_steps = int(8.1e9 // 524288)
     cfg.generate_every = 500
+    cfg.val_every = -1
+    cfg.val_batches = 0
     cfg.eval_every = 1000
     cfg.eval_max_per_task = 500
     cfg.eval_batch_size = 128
     cfg.eval_data_path = "cache"
     cfg.checkpoint_every = 5000
     cfg.checkpoint_dir = "gs://trm-jax-123/jaximus/checkpoints/canon"
+    cfg.checkpoint_max_to_keep = 1
+    cfg.resume_from = None
+    cfg.profiler.enabled = False
+    cfg.profiler.start_step = 10
+    cfg.profiler.stop_step = 20
     cfg.xpu = "v4"
     cfg.wandb = True
     cfg.wandb_project = "canon"

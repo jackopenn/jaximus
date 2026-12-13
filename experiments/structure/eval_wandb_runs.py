@@ -1,18 +1,18 @@
 import argparse
-import importlib
 import shutil
 
 import jax
 import orbax.checkpoint as ocp
-import wandb
 from jax import numpy as jnp
 from jax.sharding import AxisType
 from sws import Config
 from transformers import AutoTokenizer
 
+import wandb
 from data.hf import get_hf_dataset
+from experiment import load_experiment, validate_optimizer_result
 from parallel import set_sharding_strategy
-from train import make_val_step
+from runner import TrainState, make_val_step, resolve_loss_fn
 
 
 def make_config_from_wandb(wandb_config):
@@ -30,11 +30,11 @@ def make_config_from_wandb(wandb_config):
 def evaluate_run(run, val_batches=50):
     """Download model artifact and run validation."""
     config = run.config
-    cfg = make_config_from_wandb(config)
+    cfg = make_config_from_wandb(config).finalize()
 
-    artifacts = [a for a in run.logged_artifacts() if a.type == "model"]
+    artifacts = [a for a in run.logged_artifacts() if a.type in ("checkpoint", "model")]
     if not artifacts:
-        print(f"No model artifact for run {run.name}")
+        print(f"No checkpoint artifact for run {run.name}")
         return None
     artifact = artifacts[-1]
     artifact_dir = artifact.download()
@@ -43,13 +43,24 @@ def evaluate_run(run, val_batches=50):
     jax.set_mesh(mesh)
     set_sharding_strategy(cfg.parallel.strategy)
 
-    model_module = importlib.import_module("experiments.structure.model")
+    spec = load_experiment(cfg)
     tokenizer = AutoTokenizer.from_pretrained(cfg.data.tokenizer_name)
-    model_forward = model_module.make_model_forward(cfg.model, tokenizer)
-    abstract_weights = model_module.init_model_weights(cfg.model, jax.random.PRNGKey(0))
+    model_forward = spec.make_model_forward(cfg.model, tokenizer)
+    abstract_weights = spec.init_model_weights(cfg.model, jax.random.PRNGKey(0))
 
     ckpt_mngr = ocp.CheckpointManager(artifact_dir)
-    model_weights = ckpt_mngr.restore(ckpt_mngr.latest_step(), args=ocp.args.StandardRestore(abstract_weights))
+    if artifact.type == "checkpoint":
+        tx, _ = validate_optimizer_result(spec.make_optimizer(cfg), spec.name)
+        abstract_state = TrainState(
+            model_weights=abstract_weights,
+            opt_state=tx.init(abstract_weights),
+            step=jnp.array(0, dtype=jnp.int32),
+            rng=jax.random.PRNGKey(0),
+        )
+        state = ckpt_mngr.restore(ckpt_mngr.latest_step(), args=ocp.args.StandardRestore(abstract_state))
+        model_weights = state.model_weights
+    else:
+        model_weights = ckpt_mngr.restore(ckpt_mngr.latest_step(), args=ocp.args.StandardRestore(abstract_weights))
 
     val_dataset = get_hf_dataset(
         hf_name=[cfg.data.hf_name[0], cfg.data.hf_name[1]] if isinstance(cfg.data.hf_name, list) else cfg.data.hf_name,
@@ -62,7 +73,8 @@ def evaluate_run(run, val_batches=50):
     )
     val_iter = iter(val_dataset)
 
-    val_step, val_input_sharding = make_val_step(model_weights, model_forward)
+    loss_fn = resolve_loss_fn(spec, model_forward, cfg)
+    val_step, val_input_sharding = make_val_step(model_weights, loss_fn)
     val_loss_sum = jnp.zeros(())
     for _ in range(val_batches):
         val_batch = jax.tree.map(

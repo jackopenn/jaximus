@@ -26,6 +26,7 @@ def get_config():
     cfg.model.value_embeddings_use_gate = True  # Use input-dependent gating vs fixed lambda
     cfg.model.value_embeddings_gate_channels = 32  # Input channels for gate computation
 
+    cfg.data.source = "hf"
     cfg.data.hf_name = ["HuggingFaceFW/fineweb-edu", "sample-10BT"]
     cfg.data.tokenizer_name = "gpt2"
     cfg.data.max_length = lambda: cfg.model.max_seq_len
@@ -43,12 +44,19 @@ def get_config():
 
     cfg.max_steps = 5
     cfg.generate_every = 10
+    cfg.val_every = -1
+    cfg.val_batches = 0
     cfg.eval_every = lambda: cfg.max_steps
     cfg.eval_max_per_task = 10
     cfg.eval_batch_size = 4
     cfg.eval_data_path = "cache"
     cfg.checkpoint_every = -1
     cfg.checkpoint_dir = "checkpoints"
+    cfg.checkpoint_max_to_keep = 1
+    cfg.resume_from = None
+    cfg.profiler.enabled = False
+    cfg.profiler.start_step = 10
+    cfg.profiler.stop_step = 20
     cfg.xpu = "v4"
     cfg.wandb = False
     cfg.wandb_project = "nanochat"

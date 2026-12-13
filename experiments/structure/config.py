@@ -26,6 +26,7 @@ def get_config():
     cfg.model.norm_epsilon = 1e-6
     cfg.model.sliding_window = None  # None=full, or 256/1024
 
+    cfg.data.source = "hf"
     cfg.data.hf_name = ["karpathy/fineweb-edu-100b-shuffle", "default"]
     cfg.data.tokenizer_name = "gpt2"
     cfg.data.max_length = lambda: cfg.model.max_seq_len
@@ -83,6 +84,11 @@ def get_config():
     cfg.eval_data_path = "cache"
     cfg.checkpoint_every = -1
     cfg.checkpoint_dir = lambda: f"gs://trm-jax-123/jaximus/checkpoints/structure/{cfg.exp_name}"
+    cfg.checkpoint_max_to_keep = 1
+    cfg.resume_from = None
+    cfg.profiler.enabled = False
+    cfg.profiler.start_step = 10
+    cfg.profiler.stop_step = 20
     cfg.xpu = "v4"
     cfg.wandb = True
     cfg.wandb_project = "structure"
