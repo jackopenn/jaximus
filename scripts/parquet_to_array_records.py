@@ -35,7 +35,7 @@ def process_file(pool_args):
             for text in texts:
                 if text is None:
                     continue
-                tokens = tokenizer.encode(text)
+                tokens = [tokenizer.bos_token_id] + tokenizer.encode(text, add_special_tokens=False)
                 record = {"tokens": tokens}
                 writer.write(pickle.dumps(record))
     finally:

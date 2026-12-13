@@ -15,7 +15,7 @@ def process_shard(pool_args):
     os.makedirs(os.path.dirname(shard_path), exist_ok=True)
     writer = ArrayRecordWriter(shard_path, "group_size:1")
     for i, example in tqdm(enumerate(shard_dataset)):
-        tokens = tokenizer.encode(example["text"])
+        tokens = [tokenizer.bos_token_id] + tokenizer.encode(example["text"], add_special_tokens=False)
         record = {"tokens": tokens}
         writer.write(pickle.dumps(record))
     writer.close()

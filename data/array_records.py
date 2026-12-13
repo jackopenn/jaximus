@@ -14,17 +14,16 @@ def get_array_record_dataset(
 ):
     """array records should be in the format of {"tokens": np.array([int])} or {"text": str}"""
 
-    array_files = os.listdir(path)
-    array_files = [f"{path}/{f}" for f in array_files if f.endswith(".array_record")]
+    array_files = [f"{path}/{f}" for f in sorted(os.listdir(path)) if f.endswith(".array_record")]
 
     ds = grain.MapDataset.source(grain.sources.ArrayRecordDataSource(array_files)).map(ParseArrayRecord())
 
-    # if no tokenizer, assume already tokenized
-    if tokenizer:
+    # tokenizer may be set for eval/generate even when records are already tokenized
+    if tokenizer and "text" in ds[0]:
         ds = ds.map(Tokenize(tokenizer, prepend_bos=True))
 
-    # shard the dataset
-    ds = ds[jax.process_index() :: jax.process_count()]
+    # shard the dataset, repeat forever like the hf source
+    ds = ds[jax.process_index() :: jax.process_count()].repeat()
 
     ds = grain.experimental.ConcatThenSplitIterDataset(
         parent=ds,

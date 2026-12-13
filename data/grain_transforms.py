@@ -15,7 +15,7 @@ class Tokenize(grain.transforms.Map):
         self.tokenizer = tokenizer
 
     def map(self, x):
-        tokens = self.tokenizer.encode(x["text"])
+        tokens = self.tokenizer.encode(x["text"], add_special_tokens=False)
         if self.prepend_bos:
             return {"tokens": np.asarray([self.tokenizer.bos_token_id] + tokens, dtype=np.int32)}
         else:
