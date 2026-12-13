@@ -5,6 +5,7 @@ from typing import List, Optional, Tuple
 import jax
 from jax import numpy as jnp
 
+from modelling.init import init_param, symmetric_uniform
 from modelling.layers.attention import AttentionWeights, make_attention_mask
 from modelling.layers.mlp import MLPWeights, mlp
 from modelling.layers.norm import rms_norm
@@ -43,10 +44,6 @@ class ModelWeights:
     unembed: jax.Array
 
 
-def _init_weight(key, init_fn, shape, sharding):
-    return init_fn(key, shape, dtype=jnp.float32, out_sharding=l2p(sharding))
-
-
 def _should_use_value_residuals(config, layer_idx):
     if config.value_residuals is None:
         return False
@@ -68,12 +65,12 @@ def _should_use_value_embeddings(config, layer_idx):
 def _init_attention_weights(config, keys):
     D, N, K, H = config.hidden_dim, config.num_attention_heads, config.num_key_value_heads, config.head_dim
     bound = (3**0.5) * (D**-0.5)
-    qkv_init, zero_init = jax.nn.initializers.uniform(scale=bound), jax.nn.initializers.zeros
+    qkv_init, zero_init = symmetric_uniform(bound), jax.nn.initializers.zeros
     return AttentionWeights(
-        q_proj=_init_weight(next(keys), qkv_init, (D, N * H), ("model_embed", "model_q")),
-        k_proj=_init_weight(next(keys), qkv_init, (D, K * H), ("model_embed", "model_kv")),
-        v_proj=_init_weight(next(keys), qkv_init, (D, K * H), ("model_embed", "model_kv")),
-        o_proj=_init_weight(next(keys), zero_init, (N * H, D), ("model_q", "model_embed")),
+        q_proj=init_param(next(keys), qkv_init, (D, N * H), ("model_embed", "model_q")),
+        k_proj=init_param(next(keys), qkv_init, (D, K * H), ("model_embed", "model_kv")),
+        v_proj=init_param(next(keys), qkv_init, (D, K * H), ("model_embed", "model_kv")),
+        o_proj=init_param(next(keys), zero_init, (N * H, D), ("model_q", "model_embed")),
     )
 
 
@@ -81,10 +78,8 @@ def _init_mlp_weights(config, keys):
     D, I = config.hidden_dim, config.intermediate_dim
     bound = (3**0.5) * (D**-0.5)
     return MLPWeights(
-        up_proj=_init_weight(
-            next(keys), jax.nn.initializers.uniform(scale=bound), (D, I), ("model_embed", "model_intermediate")
-        ),
-        down_proj=_init_weight(next(keys), jax.nn.initializers.zeros, (I, D), ("model_intermediate", "model_embed")),
+        up_proj=init_param(next(keys), symmetric_uniform(bound), (D, I), ("model_embed", "model_intermediate")),
+        down_proj=init_param(next(keys), jax.nn.initializers.zeros, (I, D), ("model_intermediate", "model_embed")),
     )
 
 
@@ -122,7 +117,7 @@ def _init_value_embeddings(config, layer_idx, key):
     if not _should_use_value_embeddings(config, layer_idx):
         return None
     K, H = config.num_key_value_heads, config.head_dim
-    return _init_weight(
+    return init_param(
         key, jax.nn.initializers.normal(stddev=1.0), (config.vocab_size, K * H), ("model_vocab", "model_embed")
     )
 
@@ -141,14 +136,14 @@ def _init_layer_weights(config, layer_idx, keys):
 def init_model_weights(config, key):
     keys = iter(jax.random.split(key, 2 + config.num_layers * 7))
     return ModelWeights(
-        embed=_init_weight(
+        embed=init_param(
             next(keys),
             jax.nn.initializers.normal(stddev=1.0),
             (config.vocab_size, config.hidden_dim),
             ("model_vocab", "model_embed"),
         ),
         layer_weights=[_init_layer_weights(config, i, keys) for i in range(config.num_layers)],
-        unembed=_init_weight(
+        unembed=init_param(
             next(keys),
             jax.nn.initializers.normal(stddev=0.001),
             (config.hidden_dim, config.vocab_size),
@@ -208,9 +203,9 @@ def _attention_with_v(
         ve = ve.reshape(batch, seq_len, num_kv_heads, head_dim, out_sharding=l2p(("batch", "seq", "act_kv", "act_head")))
         ve = ve.astype(dtype)
         if value_embedding_gate is not None:
-            gate_input = x[:, :, :value_embedding_gate.gate_proj.shape[0]]
-            gate = jnp.matmul(gate_input, value_embedding_gate.gate_proj.astype(dtype))
-            gate = 2.0 * jax.nn.sigmoid(gate)
+            gate_input = x[:, :, : value_embedding_gate.gate_proj.shape[0]].astype(jnp.float32)
+            gate = jnp.matmul(gate_input, value_embedding_gate.gate_proj, out_sharding=l2p(("batch", "seq", "act_kv")))
+            gate = (2.0 * jax.nn.sigmoid(gate)).astype(dtype)
             v = v + gate[:, :, :, None] * ve
         else:
             lam = value_embedding_lambda.astype(dtype)

@@ -16,12 +16,12 @@ from parallel import l2p
 class EngramConfig:
     """Precomputed engram configuration (not part of weights tree)."""
 
-    vocab_size: int              # total vocab size
-    head_offsets: jax.Array      # [n_total_heads] offsets for per-head vocab
-    multipliers: jax.Array       # [max_ngram] XOR hash multipliers
-    ngrams: Tuple[int, ...]      # which n-grams to use, e.g. (2, 3)
-    n_heads: int                 # heads per n-gram type
-    per_head_vocab: int          # vocab_size // n_total_heads
+    vocab_size: int  # total vocab size
+    head_offsets: jax.Array  # [n_total_heads] offsets for per-head vocab
+    multipliers: jax.Array  # [n_total_heads, max_ngram] distinct odd uint32 multipliers per head
+    ngrams: Tuple[int, ...]  # which n-grams to use, e.g. (2, 3)
+    n_heads: int  # heads per n-gram type
+    per_head_vocab: int  # vocab_size // n_total_heads
     kernel_size: int
     layer_ids: Tuple[int, ...]
 
@@ -122,18 +122,20 @@ def init_model_weights(config, key):
 
 
 def hash_ngrams_multihead(x, engram_cfg):
-    """Multi-head n-gram hashing."""
+    """Multi-head n-gram hashing with distinct odd multipliers per head."""
+    x_u32 = x.astype(jnp.uint32)
     all_hashes = []
 
     for ngram_idx, n in enumerate(engram_cfg.ngrams):
-        mix = x * engram_cfg.multipliers[0]
-        for k in range(1, n):
-            shifted = jnp.pad(x[:, :-k], ((0, 0), (k, 0)), constant_values=0)
-            mix = jnp.bitwise_xor(mix, shifted * engram_cfg.multipliers[k])
-
+        shifted_tokens = [x_u32] + [jnp.pad(x_u32[:, :-k], ((0, 0), (k, 0)), constant_values=0) for k in range(1, n)]
         for h in range(engram_cfg.n_heads):
             head_idx = ngram_idx * engram_cfg.n_heads + h
-            all_hashes.append(mix % engram_cfg.per_head_vocab + engram_cfg.head_offsets[head_idx])
+            mults = engram_cfg.multipliers[head_idx]
+            mix = shifted_tokens[0] * mults[0]
+            for k in range(1, n):
+                mix = jnp.bitwise_xor(mix, shifted_tokens[k] * mults[k])
+            bucket = (mix % jnp.uint32(engram_cfg.per_head_vocab)).astype(jnp.int32)
+            all_hashes.append(bucket + engram_cfg.head_offsets[head_idx])
 
     return jnp.stack(all_hashes, axis=-1)
 
@@ -156,9 +158,9 @@ def engram_forward(x, input_ids, engram_weights, engram_cfg, hidden_dim):
         flat_embeds, engram_weights.value_proj.astype(jnp.bfloat16), out_sharding=l2p(("batch", "act_seq", "act_embed"))
     )
 
-    # Gate: sigmoid of RMS-normed key-query alignment
-    key_norm = rms_norm(key, None, 1e-6)
-    query_norm = rms_norm(x, None, 1e-6)
+    # Gate: sigmoid of RMS-normed key-query alignment (accumulated in float32)
+    key_norm = rms_norm(key, None, 1e-6).astype(jnp.float32)
+    query_norm = rms_norm(x, None, 1e-6).astype(jnp.float32)
     gate = (key_norm * query_norm).sum(axis=-1, keepdims=True) / jnp.sqrt(hidden_dim)
     gate = jnp.sign(gate) * jnp.sqrt(jnp.abs(gate).clip(min=1e-6))
     gate = jax.nn.sigmoid(gate).astype(jnp.bfloat16)
@@ -183,10 +185,11 @@ def engram_forward(x, input_ids, engram_weights, engram_cfg, hidden_dim):
     return (x + gated_value + conv_out).astype(jnp.bfloat16)
 
 
-def _make_hash_multipliers(max_ngram, seed):
-    """Generate deterministic odd multipliers for XOR hashing."""
+def _make_hash_multipliers(n_total_heads, max_ngram, seed):
+    """Generate deterministic odd uint32 multipliers per head for XOR hashing."""
     key = jax.random.PRNGKey(seed)
-    return jax.random.randint(key, (max_ngram,), 1, 1000) * 2 + 1
+    raw = jax.random.randint(key, (n_total_heads, max_ngram), 1, 100_000, dtype=jnp.int32)
+    return (raw.astype(jnp.uint32) * jnp.uint32(2)) + jnp.uint32(1)
 
 
 def make_model_forward(config, tokenizer=None):
@@ -199,11 +202,16 @@ def make_model_forward(config, tokenizer=None):
         cfg_e = config.engram
         ngrams = tuple(cfg_e.ngrams)
         n_total_heads = cfg_e.n_heads * len(ngrams)
+        if cfg_e.vocab_size % n_total_heads != 0:
+            raise ValueError(f"engram.vocab_size ({cfg_e.vocab_size}) must be divisible by n_total_heads ({n_total_heads})")
+        if cfg_e.embed_dim % n_total_heads != 0:
+            raise ValueError(f"engram.embed_dim ({cfg_e.embed_dim}) must be divisible by n_total_heads ({n_total_heads})")
         per_head_vocab = cfg_e.vocab_size // n_total_heads
+        hash_seed = getattr(cfg_e, "hash_seed", 42)
         engram_cfg = EngramConfig(
             vocab_size=cfg_e.vocab_size,
-            head_offsets=jnp.arange(n_total_heads) * per_head_vocab,
-            multipliers=_make_hash_multipliers(max(ngrams), getattr(config, "seed", 42)),
+            head_offsets=jnp.arange(n_total_heads, dtype=jnp.int32) * per_head_vocab,
+            multipliers=_make_hash_multipliers(n_total_heads, max(ngrams), hash_seed),
             ngrams=ngrams,
             n_heads=cfg_e.n_heads,
             per_head_vocab=per_head_vocab,

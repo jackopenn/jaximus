@@ -5,6 +5,7 @@ from typing import List, Optional
 import jax
 from jax import numpy as jnp
 
+from modelling.init import corrected_truncated_normal, init_param
 from modelling.layers.attention import AttentionWeights
 from modelling.layers.mlp import MLPWeights, mlp
 from modelling.layers.norm import rms_norm
@@ -18,11 +19,11 @@ def has_ve(layer_idx, n_layer):
 
 
 def compute_window_sizes(window_pattern, num_layers, max_seq_len):
-    """Compute per-layer window sizes. L=full context, S=half context. Final layer always L."""
+    """Compute per-layer window sizes. L=full context (None), S=half context. Final layer always L."""
     pattern = window_pattern.upper()
-    char_to_window = {"L": max_seq_len, "S": max_seq_len // 2}
+    char_to_window = {"L": None, "S": max_seq_len // 2}
     window_sizes = [char_to_window[pattern[i % len(pattern)]] for i in range(num_layers)]
-    window_sizes[-1] = max_seq_len
+    window_sizes[-1] = None
     return window_sizes
 
 
@@ -60,7 +61,7 @@ def attention(x, weights, rope_cos, rope_sin, eps, num_heads, num_kv_heads, ve, 
         is_causal=True,
         implementation="cudnn" if jax.default_backend() == "gpu" else "xla",
         mask=mask,
-        local_window_size=(sliding_window, 0),
+        local_window_size=(sliding_window, 0) if sliding_window else None,
     )
     att = att.reshape(B, S, num_heads * H, out_sharding=l2p(("batch", "seq", "act_q")))
     return jnp.matmul(att, weights.o_proj.astype(dtype), out_sharding=l2p(("batch", "seq", "act_embed")))
@@ -86,9 +87,6 @@ class ModelWeights:
 
 
 def init_model_weights(config, key):
-    def w(key, init_fn, shape, sharding):
-        return init_fn(key, shape, dtype=jnp.float32, out_sharding=l2p(sharding))
-
     V, D, N, K, H, I, L = (
         config.vocab_size,
         config.hidden_dim,
@@ -105,11 +103,13 @@ def init_model_weights(config, key):
     embed_std = config.completedp.base_embed_std
     hidden_std = config.completedp.base_std / (config.completedp.base_width**0.5) * (m_N**-0.5)
     unembed_std = config.completedp.base_unembed_std * (m_N**-1)
-    print(f"Complete(d)P init: m_N={m_N:.4f}, embed_std={embed_std:.4f}, hidden_std={hidden_std:.6f}, unembed_std={unembed_std:.6f}")
+    if jax.process_index() == 0:
+        print(
+            f"Complete(d)P init: m_N={m_N:.4f}, embed_std={embed_std:.4f}, "
+            f"hidden_std={hidden_std:.6f}, unembed_std={unembed_std:.6f}"
+        )
 
-    def trunc(std):
-        return jax.nn.initializers.truncated_normal(stddev=std)
-
+    trunc = corrected_truncated_normal
     zeros = jax.nn.initializers.zeros
 
     layer_weights, value_embeds = [], []
@@ -117,26 +117,28 @@ def init_model_weights(config, key):
         layer_weights.append(
             LayerWeights(
                 attention_weights=AttentionWeights(
-                    q_proj=w(next(keys), trunc(hidden_std), (D, N * H), ("model_embed", "model_q")),
-                    k_proj=w(next(keys), trunc(hidden_std), (D, K * H), ("model_embed", "model_kv")),
-                    v_proj=w(next(keys), trunc(hidden_std), (D, K * H), ("model_embed", "model_kv")),
-                    o_proj=w(next(keys), zeros, (N * H, D), ("model_q", "model_embed")),
+                    q_proj=init_param(next(keys), trunc(hidden_std), (D, N * H), ("model_embed", "model_q")),
+                    k_proj=init_param(next(keys), trunc(hidden_std), (D, K * H), ("model_embed", "model_kv")),
+                    v_proj=init_param(next(keys), trunc(hidden_std), (D, K * H), ("model_embed", "model_kv")),
+                    o_proj=init_param(next(keys), zeros, (N * H, D), ("model_q", "model_embed")),
                 ),
                 mlp_weights=MLPWeights(
-                    up_proj=w(next(keys), trunc(hidden_std), (D, I), ("model_embed", "model_intermediate")),
-                    down_proj=w(next(keys), zeros, (I, D), ("model_intermediate", "model_embed")),
+                    up_proj=init_param(next(keys), trunc(hidden_std), (D, I), ("model_embed", "model_intermediate")),
+                    down_proj=init_param(next(keys), zeros, (I, D), ("model_intermediate", "model_embed")),
                 ),
-                ve_gate=w(next(keys), zeros, (32, K), (None, None)) if has_ve(i, L) else None,
+                ve_gate=init_param(next(keys), zeros, (32, K), (None, None)) if has_ve(i, L) else None,
             )
         )
-        value_embeds.append(w(next(keys), trunc(embed_std), (V, K * H), ("model_vocab", None)) if has_ve(i, L) else None)
+        value_embeds.append(
+            init_param(next(keys), trunc(embed_std), (V, K * H), ("model_vocab", None)) if has_ve(i, L) else None
+        )
 
     return ModelWeights(
-        embed=w(next(keys), trunc(embed_std), (V, D), ("model_vocab", "model_embed")),
+        embed=init_param(next(keys), trunc(embed_std), (V, D), ("model_vocab", "model_embed")),
         layer_weights=layer_weights,
-        unembed=w(next(keys), trunc(unembed_std), (D, V), ("model_embed", "model_vocab")),
-        resid_lambdas=w(next(keys), jax.nn.initializers.ones, (L,), (None,)),
-        x0_lambdas=w(next(keys), jax.nn.initializers.constant(0.1), (L,), (None,)),
+        unembed=init_param(next(keys), trunc(unembed_std), (D, V), ("model_embed", "model_vocab")),
+        resid_lambdas=init_param(next(keys), jax.nn.initializers.ones, (L,), (None,)),
+        x0_lambdas=init_param(next(keys), jax.nn.initializers.constant(0.1), (L,), (None,)),
         value_embeds=value_embeds,
     )
 

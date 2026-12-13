@@ -19,6 +19,7 @@ def get_config():
     cfg.model.max_seq_len = 256
     cfg.model.rope_theta = 10000.0
     cfg.model.norm_epsilon = 1e-6
+    cfg.model.window_pattern = "SSSL"
     cfg.model.completedp.base_width = 768
     cfg.model.completedp.base_depth = 12
     cfg.model.completedp.alpha = 0.5
@@ -38,8 +39,8 @@ def get_config():
     cfg.optimizer.momentum_start = 0.85
     cfg.optimizer.momentum_end = 0.95
     cfg.optimizer.momentum_warmup_steps = 300
-    cfg.optimizer.embed.peak_lr = lambda: 0.3 * ((cfg.model.hidden_dim / 768) ** -0.5)
-    cfg.optimizer.unembed.peak_lr = lambda: 0.004 * ((cfg.model.hidden_dim / 768) ** -0.5)
+    cfg.optimizer.embed.peak_lr = 0.3
+    cfg.optimizer.unembed.peak_lr = 0.004
     cfg.optimizer.matrix.peak_lr = 0.02
     cfg.optimizer.scalar.peak_lr = 0.5
     cfg.optimizer.adam_beta1 = 0.8

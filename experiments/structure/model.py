@@ -5,6 +5,7 @@ from typing import List
 import jax
 from jax import numpy as jnp
 
+from modelling.init import init_param, symmetric_uniform
 from modelling.layers.attention import AttentionWeights, attention
 from modelling.layers.mlp import MLPWeights, mlp
 from modelling.layers.norm import rms_norm
@@ -27,19 +28,15 @@ class ModelWeights:
     unembed: jax.Array
 
 
-def _init_weight(key, init_fn, shape, sharding):
-    return init_fn(key, shape, dtype=jnp.float32, out_sharding=l2p(sharding))
-
-
 def _init_attention_weights(config, keys):
     D, N, K, H = config.hidden_dim, config.num_attention_heads, config.num_key_value_heads, config.head_dim
     bound = (3**0.5) * (D**-0.5)
-    qkv_init, zero_init = jax.nn.initializers.uniform(scale=bound), jax.nn.initializers.zeros
+    qkv_init, zero_init = symmetric_uniform(bound), jax.nn.initializers.zeros
     return AttentionWeights(
-        q_proj=_init_weight(next(keys), qkv_init, (D, N * H), ("model_embed", "model_q")),
-        k_proj=_init_weight(next(keys), qkv_init, (D, K * H), ("model_embed", "model_kv")),
-        v_proj=_init_weight(next(keys), qkv_init, (D, K * H), ("model_embed", "model_kv")),
-        o_proj=_init_weight(next(keys), zero_init, (N * H, D), ("model_q", "model_embed")),
+        q_proj=init_param(next(keys), qkv_init, (D, N * H), ("model_embed", "model_q")),
+        k_proj=init_param(next(keys), qkv_init, (D, K * H), ("model_embed", "model_kv")),
+        v_proj=init_param(next(keys), qkv_init, (D, K * H), ("model_embed", "model_kv")),
+        o_proj=init_param(next(keys), zero_init, (N * H, D), ("model_q", "model_embed")),
     )
 
 
@@ -47,10 +44,8 @@ def _init_mlp_weights(config, keys):
     D, I = config.hidden_dim, config.intermediate_dim
     bound = (3**0.5) * (D**-0.5)
     return MLPWeights(
-        up_proj=_init_weight(
-            next(keys), jax.nn.initializers.uniform(scale=bound), (D, I), ("model_embed", "model_intermediate")
-        ),
-        down_proj=_init_weight(next(keys), jax.nn.initializers.zeros, (I, D), ("model_intermediate", "model_embed")),
+        up_proj=init_param(next(keys), symmetric_uniform(bound), (D, I), ("model_embed", "model_intermediate")),
+        down_proj=init_param(next(keys), jax.nn.initializers.zeros, (I, D), ("model_intermediate", "model_embed")),
     )
 
 
@@ -64,14 +59,14 @@ def _init_layer_weights(config, keys):
 def init_model_weights(config, key):
     keys = iter(jax.random.split(key, 2 + config.num_layers * 6))
     return ModelWeights(
-        embed=_init_weight(
+        embed=init_param(
             next(keys),
             jax.nn.initializers.normal(stddev=1.0),
             (config.vocab_size, config.hidden_dim),
             ("model_vocab", "model_embed"),
         ),
         layer_weights=[_init_layer_weights(config, keys) for _ in range(config.num_layers)],
-        unembed=_init_weight(
+        unembed=init_param(
             next(keys),
             jax.nn.initializers.normal(stddev=0.001),
             (config.hidden_dim, config.vocab_size),
