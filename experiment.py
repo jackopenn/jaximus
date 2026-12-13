@@ -71,7 +71,6 @@ class ExperimentSpec:
 
 def make_train_config(cfg: Any) -> TrainConfig:
     data = cfg.data
-    checkpoint = cfg_get(cfg, "checkpoint", None)
     profiler = cfg_get(cfg, "profiler", None)
 
     return TrainConfig(
@@ -90,10 +89,10 @@ def make_train_config(cfg: Any) -> TrainConfig:
         wandb_project=cfg_get(cfg, "wandb_project", "transformers"),
         xpu=cfg_get(cfg, "xpu", "v4"),
         checkpoint=CheckpointConfig(
-            directory=cfg_get(checkpoint, "dir", cfg_get(cfg, "checkpoint_dir", "checkpoints")),
-            every=cfg_get(checkpoint, "every", cfg_get(cfg, "checkpoint_every", -1)),
-            resume_from=cfg_get(checkpoint, "resume_from", cfg_get(cfg, "resume_from", None)),
-            max_to_keep=cfg_get(checkpoint, "max_to_keep", cfg_get(cfg, "checkpoint_max_to_keep", 1)),
+            directory=cfg_get(cfg, "checkpoint_dir", "checkpoints"),
+            every=cfg_get(cfg, "checkpoint_every", -1),
+            resume_from=cfg_get(cfg, "resume_from", None),
+            max_to_keep=cfg_get(cfg, "checkpoint_max_to_keep", 1),
         ),
         profiler=ProfilerConfig(
             enabled=cfg_get(profiler, "enabled", False),
@@ -104,7 +103,7 @@ def make_train_config(cfg: Any) -> TrainConfig:
         data=DataConfig(
             source=cfg_get(data, "source", "hf"),
             tokenizer_name=cfg_get(data, "tokenizer_name", None),
-            sequence_length=cfg_get(data, "max_length", cfg_get(data, "sequence_length", 2048)),
+            sequence_length=cfg_get(data, "max_length", 2048),
             batch_size=cfg_get(data, "batch_size", 1),
         ),
     )
