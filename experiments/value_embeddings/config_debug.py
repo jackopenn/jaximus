@@ -60,7 +60,7 @@ def get_config():
     cfg.profiler.stop_step = 20
     cfg.xpu = "v4"
     cfg.wandb = False
-    cfg.wandb_project = "nanochat"
+    cfg.wandb_project = "value-embeddings"
 
     cfg.parallel.strategy = "dp"
     cfg.parallel.data = 1

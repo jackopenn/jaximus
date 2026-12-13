@@ -1,21 +1,22 @@
 [project]
 name = "jaximus"
 version = "0.1.0"
-description = "Add your description here"
+description = "An opinionated, explicit, functional JAX codebase for LLM architecture experiments."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "array-record>=0.7.2",
     "datasets>=4.0.0",
     "grain>=0.2.11",
-    "ipykernel>=6.30.1",
     "jinja2>=3.1.6",
-    "matplotlib>=3.10.6",
     "numpy>=2.3.2",
     "optax>=0.2.5",
     "orbax-checkpoint>=0.11.21",
-    "polars>=1.33.1",
+    "pyarrow>=18.0.0",
+    "pyyaml>=6.0.0",
     "sws-config>=0.6.2",
+    "tokenizers>=0.21.0",
+    "tqdm>=4.66.0",
     "transformers>=4.55.0",
     "wandb>=0.21.1",
     "xprof>=2.20.6",
@@ -25,6 +26,11 @@ dependencies = [
 cpu = ["jax>=0.7.0"]
 gpu = ["jax[cuda12]>=0.7.0"]
 tpu = ["jax[tpu]>=0.7.0"]
+notebooks = [
+    "ipykernel>=6.30.1",
+    "matplotlib>=3.10.6",
+    "polars>=1.33.1",
+]
 
 [dependency-groups]
 dev = [
