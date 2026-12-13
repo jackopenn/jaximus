@@ -14,7 +14,7 @@ CONFIG_MODULES = [
     "experiments.engram.config_debug",
     "experiments.engram_lite.config_debug",
     "experiments.nanochat.config_debug",
-    "experiments.structure.config",
+    "experiments.structure.config_debug",
     "experiments.value_embeddings.config_debug",
 ]
 
@@ -62,17 +62,7 @@ def test_experiment_forward_smoke(module_name):
 
 
 def test_train_step_smoke_with_structure_experiment():
-    cfg = _load_config(
-        "experiments.structure.config",
-        [
-            "parallel.data=1",
-            "model.num_layers=1",
-            "model.max_seq_len=16",
-            "data.batch_size=1",
-            "optimizer.accum_steps=1",
-            "max_flops=1e12",
-        ],
-    )
+    cfg = _load_config("experiments.structure.config_debug", ["model.max_seq_len=16", "data.batch_size=1"])
     set_sharding_strategy(cfg.parallel.strategy)
     spec = load_experiment(cfg)
     weights = spec.init_model_weights(cfg.model, jax.random.PRNGKey(0))
