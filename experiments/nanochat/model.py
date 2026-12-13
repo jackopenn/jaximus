@@ -108,7 +108,8 @@ def init_model_weights(config, key):
     print(f"Complete(d)P init: m_N={m_N:.4f}, embed_std={embed_std:.4f}, hidden_std={hidden_std:.6f}, unembed_std={unembed_std:.6f}")
 
     def trunc(std):
-        return jax.nn.initializers.truncated_normal(stddev=std)
+        # jax truncated_normal applies stddev before truncation at +-2; rescale so the actual std is `std`
+        return jax.nn.initializers.truncated_normal(stddev=std / 0.87962566103423978)
 
     zeros = jax.nn.initializers.zeros
 
