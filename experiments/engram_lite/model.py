@@ -317,7 +317,7 @@ def _attention_with_engram(
     v = v + gate * engram_embed[:, :, None, :]
 
     att = jnp.einsum("bhst,bthd->bshd", attn_weights, v)
-    att = att.reshape(batch, seq_len, num_heads * head_dim, out_sharding=l2p(("batch", "seq", "act_q", "act_head")))
+    att = att.reshape(batch, seq_len, num_heads * head_dim, out_sharding=l2p(("batch", "seq", "act_q")))
     return jnp.matmul(att, weights.o_proj.astype(jnp.bfloat16), out_sharding=l2p(("batch", "seq", "act_embed")))
 
 

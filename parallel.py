@@ -4,6 +4,13 @@ SHARDING_RULES = {
     "dp": {
         "batch": "data",
         "seq": None,
+        "act_seq": None,
+        "act_embed": None,
+        "act_intermediate": None,
+        "act_q": None,
+        "act_kv": None,
+        "act_head": None,
+        "act_vocab": None,
         "model_vocab": None,
         "model_embed": None,
         "model_intermediate": None,
@@ -18,6 +25,13 @@ SHARDING_RULES = {
     "fsdp": {
         "batch": "data",
         "seq": None,
+        "act_seq": None,
+        "act_embed": None,
+        "act_intermediate": None,
+        "act_q": None,
+        "act_kv": None,
+        "act_head": None,
+        "act_vocab": None,
         "model_vocab": "data",
         "model_embed": None,
         "model_intermediate": "data",
@@ -44,4 +58,7 @@ def set_sharding_strategy(strategy):
 
 def l2p(logical_axes):
     """Convert logical axes to physical PartitionSpec using current rules."""
-    return P(*[_current_rules.get(axis) for axis in logical_axes])
+    unknown = [axis for axis in logical_axes if axis is not None and axis not in _current_rules]
+    if unknown:
+        raise KeyError(f"Unknown logical axes {unknown}; add them to SHARDING_RULES in parallel.py")
+    return P(*[None if axis is None else _current_rules[axis] for axis in logical_axes])

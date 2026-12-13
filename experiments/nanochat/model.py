@@ -62,7 +62,7 @@ def attention(x, weights, rope_cos, rope_sin, eps, num_heads, num_kv_heads, ve, 
         mask=mask,
         local_window_size=(sliding_window, 0),
     )
-    att = att.reshape(B, S, num_heads * H, out_sharding=l2p(("batch", "seq", "act_q", "act_head")))
+    att = att.reshape(B, S, num_heads * H, out_sharding=l2p(("batch", "seq", "act_q")))
     return jnp.matmul(att, weights.o_proj.astype(dtype), out_sharding=l2p(("batch", "seq", "act_embed")))
 
 
