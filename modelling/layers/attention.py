@@ -102,7 +102,7 @@ def attention(
         )
 
     with jax.named_scope("o_proj"):
-        att = att.reshape(batch, seq_len, num_heads * head_dim, out_sharding=l2p(("batch", "seq", "act_q", "act_head")))
+        att = att.reshape(batch, seq_len, num_heads * head_dim, out_sharding=l2p(("batch", "seq", "act_q")))
         out = jnp.matmul(att, weights.o_proj.astype(dtype), out_sharding=l2p(("batch", "seq", "act_embed")))
         if weights.o_bias is not None:
             out = out + weights.o_bias.astype(dtype)

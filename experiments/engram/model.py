@@ -69,7 +69,7 @@ def _init_engram_weights(config, key):
         embeddings=w(keys[0], normal, (cfg_e.vocab_size, per_head_embed), ("model_engram_vocab", "model_engram_embed")),
         key_proj=w(keys[1], normal, (cfg_e.embed_dim, D), ("model_engram_embed", "model_engram_hidden")),
         value_proj=w(keys[2], zeros, (cfg_e.embed_dim, D), ("model_engram_embed", "model_engram_hidden")),
-        conv_weight=w(keys[3], zeros, (D, cfg_e.kernel_size), ("model_engram_hidden",)),
+        conv_weight=w(keys[3], zeros, (D, cfg_e.kernel_size), ("model_engram_hidden", None)),
     )
 
 

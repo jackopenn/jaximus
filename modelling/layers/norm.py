@@ -46,7 +46,7 @@ def rms_norm(x, weights, eps):
     """RMSNorm with optional learned scale parameter."""
     out = _rms_norm_no_weights(x, eps)
     if weights is not None and weights.scale is not None:
-        out = out * weights.scale
+        out = out * weights.scale.astype(out.dtype)
     return out
 
 

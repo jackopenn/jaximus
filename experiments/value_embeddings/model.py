@@ -93,7 +93,7 @@ def _init_value_residual_weights(config, layer_idx):
         return None
     if config.value_residuals != "learnt":
         return None
-    return ValueResidualWeights(lambda_v=jnp.array(0.5, dtype=jnp.float32))
+    return ValueResidualWeights(lambda_v=jnp.array(0.5, dtype=jnp.float32, out_sharding=l2p(())))
 
 
 def _init_value_embedding_gate(config, layer_idx):
@@ -102,7 +102,11 @@ def _init_value_embedding_gate(config, layer_idx):
     if not config.value_embeddings_use_gate:
         return None
     return ValueEmbeddingGateWeights(
-        gate_proj=jnp.zeros((config.value_embeddings_gate_channels, config.num_key_value_heads), dtype=jnp.float32)
+        gate_proj=jnp.zeros(
+            (config.value_embeddings_gate_channels, config.num_key_value_heads),
+            dtype=jnp.float32,
+            out_sharding=l2p((None, None)),
+        )
     )
 
 
@@ -111,7 +115,7 @@ def _init_value_embedding_lambda(config, layer_idx):
         return None
     if config.value_embeddings_use_gate:
         return None
-    return jnp.full((config.num_key_value_heads,), 0.5, dtype=jnp.float32)
+    return jnp.full((config.num_key_value_heads,), 0.5, dtype=jnp.float32, out_sharding=l2p((None,)))
 
 
 def _init_value_embeddings(config, layer_idx, key):
@@ -233,7 +237,7 @@ def _attention_with_v(
         mask=mask,
     )
 
-    att = att.reshape(batch, seq_len, num_heads * head_dim, out_sharding=l2p(("batch", "seq", "act_q", "act_head")))
+    att = att.reshape(batch, seq_len, num_heads * head_dim, out_sharding=l2p(("batch", "seq", "act_q")))
     out = jnp.matmul(att, weights.o_proj.astype(dtype), out_sharding=l2p(("batch", "seq", "act_embed")))
 
     return out, v_out
