@@ -5,6 +5,7 @@ from typing import List, Optional
 import jax
 import numpy as np
 from jax import numpy as jnp
+from jax.sharding import reshard
 from tokenizers import Regex, normalizers
 
 from modelling.layers.attention import AttentionWeights, attention, make_attention_mask
@@ -50,7 +51,7 @@ class CompressedTokenizer:
                 key2new[key] = nid
                 new_tokens.append(key)
             old2new[tid] = nid
-        lookup = np.empty(vocab_size, dtype=np.int64)
+        lookup = np.empty(vocab_size, dtype=np.int32)
         for tid in range(vocab_size):
             lookup[tid] = old2new[tid]
         return lookup, len(new_tokens)
@@ -60,7 +61,7 @@ class CompressedTokenizer:
 @dataclass
 class EngramWeights:
     embeddings: jax.Array  # (vocab_size * table_multiplier, embed_dim)
-    lambdas: jax.Array  # (num_layers,) - per-layer scalar scaling
+    lambdas: Optional[jax.Array] = None  # (num_layers,) for residual injection only
 
 
 @jax.tree_util.register_dataclass
@@ -94,7 +95,7 @@ def _init_engram_weights(config, key):
 
     return EngramWeights(
         embeddings=w(zeros, (table_size, embed_dim), ("model_engram_vocab", "model_embed")),
-        lambdas=w(lambda_init, (L,), ()),
+        lambdas=w(lambda_init, (L,), ()) if injection != "attention" else None,
     )
 
 
@@ -145,13 +146,13 @@ def init_model_weights(config, key):
 
 
 def bigram_hash(input_ids, table_size, compression_map=None):
-    """Simple bigram hash: (36313*curr) ^ (27191*prev) % (table_size - 1)."""
+    """Bigram hash in uint32; reserves bucket 0 for position-0 padding."""
     if compression_map is not None:
         input_ids = compression_map.at[input_ids].get(out_sharding=l2p(("batch", "seq")))
-    curr = input_ids[:, 1:]
-    prev = input_ids[:, :-1]
-    h = (36313 * curr) ^ (27191 * prev)
-    return h % (table_size - 1)
+    curr = input_ids[:, 1:].astype(jnp.uint32)
+    prev = input_ids[:, :-1].astype(jnp.uint32)
+    h = jnp.bitwise_xor(jnp.uint32(36313) * curr, jnp.uint32(27191) * prev)
+    return (h % jnp.uint32(table_size - 1)).astype(jnp.int32) + 1
 
 
 def make_model_forward(config, tokenizer=None):
@@ -164,7 +165,11 @@ def make_model_forward(config, tokenizer=None):
         table_size = config.vocab_size * config.engram.table_multiplier
         compression_map = None
         if tokenizer and getattr(config.engram, "token_compression", False):
-            compression_map = jnp.array(CompressedTokenizer(tokenizer).lookup_table)
+            lookup = CompressedTokenizer(tokenizer).lookup_table
+            if len(lookup) < config.vocab_size:
+                pad = np.arange(len(lookup), config.vocab_size, dtype=np.int32)
+                lookup = np.concatenate([lookup, pad])
+            compression_map = reshard(jnp.asarray(lookup, dtype=jnp.int32), l2p((None,)))
         injection = getattr(config.engram, "injection", "residual")
         if injection == "attention":
             return partial(
@@ -300,7 +305,7 @@ def _attention_with_engram(
         k = jnp.repeat(k, num_heads // num_kv_heads, axis=2)
         v = jnp.repeat(v, num_heads // num_kv_heads, axis=2)
 
-    scores = jnp.einsum("bshd,bthd->bhst", q, k) / jnp.sqrt(head_dim).astype(jnp.bfloat16)
+    scores = jnp.einsum("bshd,bthd->bhst", q.astype(jnp.float32), k.astype(jnp.float32)) / jnp.sqrt(head_dim)
     causal_mask = jnp.tril(jnp.ones((seq_len, seq_len), dtype=jnp.bool_))
     scores = jnp.where(causal_mask, scores, -1e9)
     if mask is not None:

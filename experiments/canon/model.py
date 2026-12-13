@@ -5,6 +5,7 @@ from typing import List, Optional
 import jax
 from jax import numpy as jnp
 
+from modelling.init import init_param, symmetric_uniform
 from modelling.layers.attention import AttentionWeights, make_attention_mask
 from modelling.layers.mlp import MLPWeights, resolve_act_fn
 from modelling.layers.norm import rms_norm
@@ -40,20 +41,20 @@ class ModelWeights:
 
 
 def canon_layer(x, kernel):
-    """h'_t = h_t + sum_i(w_i * h_{t-i}) via depthwise 1D conv."""
-    dtype = x.dtype
+    """h'_t = h_t + sum_i(w_i * h_{t-i}) via depthwise 1D conv (no transpose)."""
     dim = x.shape[-1]
     depth = kernel.shape[0]
-    kernel = kernel.astype(dtype).T[:, None, :]  # (depth, dim) -> (dim, 1, depth)
-    x_t = x.transpose(0, 2, 1)
+    kernel = kernel.astype(x.dtype)[:, None, :]  # (depth, 1, dim) in WIO layout
     conv_out = jax.lax.conv_general_dilated(
-        x_t, kernel, window_strides=(1,), padding=((depth - 1, 0),), feature_group_count=dim
+        x,
+        kernel,
+        window_strides=(1,),
+        padding=((depth - 1, 0),),
+        dimension_numbers=("NWC", "WIO", "NWC"),
+        feature_group_count=dim,
+        out_sharding=jax.typeof(x).sharding,
     )
-    return x + conv_out.transpose(0, 2, 1)
-
-
-def _init_weight(key, init_fn, shape, sharding):
-    return init_fn(key, shape, dtype=jnp.float32, out_sharding=None if sharding is None else l2p(sharding))
+    return x + conv_out
 
 
 def _init_canon_block_weights(config, key):
@@ -68,29 +69,29 @@ def _init_canon_block_weights(config, key):
     if init == "zeros":
         init_fn = lambda dim: jax.nn.initializers.zeros
     elif init == "uniform":
-        init_fn = lambda dim: jax.nn.initializers.uniform(scale=(3**0.5) * (dim**-0.5))
+        init_fn = lambda dim: symmetric_uniform((3**0.5) * (dim**-0.5))
     else:
         raise ValueError(f"Unknown canon init: {init}")
     keys = iter(jax.random.split(key, 6))
     return CanonBlockWeights(
-        canon_a=_init_weight(next(keys), init_fn(D), (depth, D), None) if config.canon_a else None,
-        canon_b_q=_init_weight(next(keys), init_fn(N * H), (depth, N * H), None) if config.canon_b else None,
-        canon_b_k=_init_weight(next(keys), init_fn(K * H), (depth, K * H), None) if config.canon_b else None,
-        canon_b_v=_init_weight(next(keys), init_fn(K * H), (depth, K * H), None) if config.canon_b else None,
-        canon_c=_init_weight(next(keys), init_fn(D), (depth, D), None) if config.canon_c else None,
-        canon_d=_init_weight(next(keys), init_fn(I), (depth, I), None) if config.canon_d else None,
+        canon_a=init_param(next(keys), init_fn(D), (depth, D), None) if config.canon_a else None,
+        canon_b_q=init_param(next(keys), init_fn(N * H), (depth, N * H), None) if config.canon_b else None,
+        canon_b_k=init_param(next(keys), init_fn(K * H), (depth, K * H), None) if config.canon_b else None,
+        canon_b_v=init_param(next(keys), init_fn(K * H), (depth, K * H), None) if config.canon_b else None,
+        canon_c=init_param(next(keys), init_fn(D), (depth, D), None) if config.canon_c else None,
+        canon_d=init_param(next(keys), init_fn(I), (depth, I), None) if config.canon_d else None,
     )
 
 
 def _init_attention_weights(config, keys):
     D, N, K, H = config.hidden_dim, config.num_attention_heads, config.num_key_value_heads, config.head_dim
     bound = (3**0.5) * (D**-0.5)
-    qkv_init, zero_init = jax.nn.initializers.uniform(scale=bound), jax.nn.initializers.zeros
+    qkv_init, zero_init = symmetric_uniform(bound), jax.nn.initializers.zeros
     return AttentionWeights(
-        q_proj=_init_weight(next(keys), qkv_init, (D, N * H), ("model_embed", "model_q")),
-        k_proj=_init_weight(next(keys), qkv_init, (D, K * H), ("model_embed", "model_kv")),
-        v_proj=_init_weight(next(keys), qkv_init, (D, K * H), ("model_embed", "model_kv")),
-        o_proj=_init_weight(next(keys), zero_init, (N * H, D), ("model_q", "model_embed")),
+        q_proj=init_param(next(keys), qkv_init, (D, N * H), ("model_embed", "model_q")),
+        k_proj=init_param(next(keys), qkv_init, (D, K * H), ("model_embed", "model_kv")),
+        v_proj=init_param(next(keys), qkv_init, (D, K * H), ("model_embed", "model_kv")),
+        o_proj=init_param(next(keys), zero_init, (N * H, D), ("model_q", "model_embed")),
     )
 
 
@@ -98,10 +99,8 @@ def _init_mlp_weights(config, keys):
     D, I = config.hidden_dim, config.intermediate_dim
     bound = (3**0.5) * (D**-0.5)
     return MLPWeights(
-        up_proj=_init_weight(
-            next(keys), jax.nn.initializers.uniform(scale=bound), (D, I), ("model_embed", "model_intermediate")
-        ),
-        down_proj=_init_weight(next(keys), jax.nn.initializers.zeros, (I, D), ("model_intermediate", "model_embed")),
+        up_proj=init_param(next(keys), symmetric_uniform(bound), (D, I), ("model_embed", "model_intermediate")),
+        down_proj=init_param(next(keys), jax.nn.initializers.zeros, (I, D), ("model_intermediate", "model_embed")),
     )
 
 
@@ -118,14 +117,14 @@ def _init_layer_weights(config, keys, canon_key):
 def init_model_weights(config, key):
     keys = iter(jax.random.split(key, 2 + config.num_layers * 7))
     return ModelWeights(
-        embed=_init_weight(
+        embed=init_param(
             next(keys),
             jax.nn.initializers.normal(stddev=1.0),
             (config.vocab_size, config.hidden_dim),
             ("model_vocab", "model_embed"),
         ),
         layer_weights=[_init_layer_weights(config, keys, next(keys)) for _ in range(config.num_layers)],
-        unembed=_init_weight(
+        unembed=init_param(
             next(keys),
             jax.nn.initializers.normal(stddev=0.001),
             (config.hidden_dim, config.vocab_size),
