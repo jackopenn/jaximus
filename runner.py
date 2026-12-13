@@ -1,7 +1,6 @@
 import os
 from dataclasses import dataclass
 from datetime import datetime
-from pathlib import Path
 from typing import Any, Callable
 
 import jax
@@ -84,12 +83,12 @@ def create_checkpoint_manager(checkpoint_dir: str, max_to_keep: int = 1) -> ocp.
 
 
 def _manager_for_resume_path(resume_from: str) -> tuple[ocp.CheckpointManager, int]:
-    path = Path(resume_from.rstrip("/"))
+    parent, _, name = resume_from.rstrip("/").rpartition("/")
     try:
-        step = int(path.name)
+        step = int(name)
     except ValueError as exc:
         raise ValueError("resume_from path must point to a numeric Orbax checkpoint step directory") from exc
-    return create_checkpoint_manager(str(path.parent)), step
+    return create_checkpoint_manager(parent), step
 
 
 def restore_train_state(
@@ -148,7 +147,9 @@ class Profiler:
             return
         jax.profiler.stop_trace()
         self.active = False
-        self.wandb_run.log_artifact(f"{os.getcwd()}/{self.profile_dir}/", name=f"{self.wandb_run.id}_profile", type="profile")
+        self.wandb_run.log_artifact(
+            f"{os.getcwd()}/{self.profile_dir}/", name=f"{self.wandb_run.id}_profile", type="profile"
+        )
 
     def close(self) -> None:
         if self.active:

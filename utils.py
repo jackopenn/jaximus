@@ -77,17 +77,27 @@ class DummyLogger:
 
 
 class MetricLogger:
-    def __init__(self, batch_size, accum_steps, sequence_length, num_flops_per_token, xpu_name, max_steps, wandb_run):
+    def __init__(
+        self,
+        batch_size,
+        accum_steps,
+        sequence_length,
+        num_flops_per_token,
+        xpu_name,
+        max_steps,
+        wandb_run,
+        start_step=1,
+    ):
         self.num_flops_per_token = float(num_flops_per_token)
         self.wandb_run = wandb_run
         self.tokens_per_batch = batch_size * accum_steps * sequence_length
         self.num_devices = jax.device_count()
         self.xpu_peak_flops = get_xpu_peak_flops(xpu_name) * self.num_devices
         self.prev_metrics = None
-        self.tokens_consumed = 0
+        self.tokens_consumed = (start_step - 1) * self.tokens_per_batch
         self.max_steps = max_steps
         self.flops_per_step = num_flops_per_token * batch_size * accum_steps * sequence_length
-        self.total_flops = 0
+        self.total_flops = (start_step - 1) * self.flops_per_step
 
     def _human_format(self, num: float, divide_by_1024: bool = False) -> str:
         # https://github.com/huggingface/nanotron/blob/7bc9923285a03069ebffe994379a311aceaea546/src/nanotron/logging/base.py#L268

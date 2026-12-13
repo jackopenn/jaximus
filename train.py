@@ -124,6 +124,7 @@ def train(cfg):
             train_cfg.xpu,
             train_cfg.max_steps,
             wandb_run,
+            step,
         )
     else:
         wandb_run = DummyWandb()
@@ -135,6 +136,11 @@ def train(cfg):
 
     train_iter = iter(dataset)
     micro_step = (step - 1) * accum_steps
+    if micro_step > 0:
+        if main_process:
+            print(f"skipping {micro_step} batches to resume data stream at step {step}")
+        for _ in range(micro_step):
+            next(train_iter)
     t0 = time.time()
     while step <= train_cfg.max_steps:
         batch = jax.tree.map(lambda x: jax.make_array_from_process_local_data(input_sharding, x), next(train_iter))
@@ -205,8 +211,10 @@ def train(cfg):
     profiler.close()
     jax.experimental.multihost_utils.sync_global_devices("loop_complete")
 
-    if train_cfg.checkpoint.every > 0 and train_cfg.max_steps % train_cfg.checkpoint.every != 0:
-        state = TrainState(model_weights=model_weights, opt_state=opt_state, step=jnp.array(train_cfg.max_steps + 1), rng=rng)
+    if train_cfg.checkpoint.every > 0 and checkpoint_manager.latest_step() != train_cfg.max_steps:
+        state = TrainState(
+            model_weights=model_weights, opt_state=opt_state, step=jnp.array(train_cfg.max_steps + 1), rng=rng
+        )
         save_train_state(checkpoint_manager, state, train_cfg.max_steps)
         if main_process:
             _maybe_log_model_artifact(wandb_run, train_cfg.checkpoint.directory, train_cfg.max_steps)
